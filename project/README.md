@@ -28,11 +28,66 @@ conda activate dual-reacher
 
 완료된 모델은 건너뛰고 남은 모델만 재개합니다. 모델·옵티마이저·관측 정규화와 SAC 리플레이 버퍼를 복원하지만, 진행 중이던 물리 에피소드는 다음 초기화 시드로 새로 시작합니다. 난수 궤적까지 같은 재개는 보장하지 않습니다. 중단은 실행 터미널에서 Ctrl+C입니다.
 
+### PPO·A2C 통합 운반
+
+PPO와 A2C가 같은 1kg 과제를 독립적으로 학습합니다. 한 팔 운반·장애물 우회·양팔 전달을 처음부터 섞고, 80%는 빈 집게, 20%는 실제 파지 상태로 시작합니다. 보상은 [통합 운반 보상](reward.md#통합-운반-보상)을 참고하세요.
+
+```bash
+conda activate dual-reacher
+./start_unified_study.sh --verify
+./start_unified_study.sh
+```
+
+검증은 양방향 전달과 안착을 포함한 물리 완주 및 누적 보상 순서를 확인합니다. 통과한 카탈로그가 있으면 검증을 다시 실행할 필요가 없습니다. 단기 학습은 모델당 262,144스텝이며 `runs/studies/ppo_a2c_unified_1kg/`의 `pilot_summary.json`에 결과를 저장합니다.
+
+- 단기 학습 재개는 `./start_unified_study.sh --resume`입니다.
+- 장기 학습은 단기 결과를 확인한 뒤 `./start_unified_study.sh --full`로 시작하거나 재개합니다. 모델당 누적 1,000만 스텝이 기본값이고, `--total-steps`로 바꿀 수 있습니다.
+- [기존 대시보드](https://dual-reacher-best-replay.lunarknoll21.chatgpt.site/)에서 **PPO·A2C · 통합 운반**을 선택합니다. 인증 서비스 복구는 `./reconnect_web.sh`, 이 실험의 웹 기록·스트림 재연결은 `./start_unified_study.sh --connect`입니다.
+
+근거리 파지 비교는 `./start_unified_study.sh --near --verify`로 훈련용 초기 상태를 검증한 뒤 `./start_unified_study.sh --near`로 시작합니다. 빈 집게 훈련 배치의 절반을 집게가 물체 약 10cm 앞에서 시작하는 상태로 바꿉니다. 보상과 검증 배치는 통합 운반 단기 실험과 같습니다. 모델별 결과와 기존 실험 대비 검증 성공의 증감은 `runs/studies/ppo_a2c_unified_near_pickup/pilot_summary.json`에 저장됩니다.
+
+[최초 진전 보상](reward.md#최초-진전-보상)과 보조 시작 상태를 쓰는 통합 운반 단기 학습은 `./start_unified_study.sh --milestones`입니다. 검증 카탈로그가 필요하면 `./start_unified_study.sh --milestones --verify --workers 4`로 만듭니다. 결과는 `runs/studies/ppo_a2c_unified_milestones/`에 저장합니다.
+
+`./start_unified_study.sh --milestones --full --total-steps 10000000`은 같은 실험을 모델당 누적 1,000만 스텝까지 이어갑니다. 정상 체크포인트 두 세대를 보관하고, 재개 시 시뮬레이터와 난수 상태를 복원합니다. 500만 스텝마다 해당 체크포인트의 검증용 배치 영상을 저장합니다. 중단 후 같은 명령으로 이어가면 저장이 끝난 체크포인트에서 빠진 검증과 영상도 복구합니다.
+
+통합 운반 학습을 스텝 상한 없이 이어가려면 `./start_unified_study.sh --milestones --full --unlimited --web`을 실행합니다.
+
 ### PPO·A2C 파지 보상 비교
 
 두 팔을 처음부터 사용할 수 있는 1kg 환경에서 새 [접근·파지 준비 보상](reward.md)을 시험하려면 `./start_grasp_study.sh`를 실행합니다. PPO와 A2C 모두 관측 정규화 통계를 계속 갱신하고, 업데이트마다 환경 스텝 2,048개를 모읍니다. 기본 시험은 1단계 난이도 0에서 모델당 65,536스텝이며 `runs/studies/ppo_a2c_grasp_progress_pilot/`에 기록합니다. `./start_grasp_study.sh --full`은 별도 폴더 `runs/studies/ppo_a2c_grasp_progress/`에서 단계당 최대 1,000만 스텝으로 시작합니다. 같은 실행을 이어갈 때는 해당 명령 뒤에 `--resume`을 붙입니다. 브라우저와 로컬 창 없이 실행하려면 `--no-web --no-local-viewer`를 붙입니다.
 
 물체 바닥의 처음 3cm 들기를 더 크게 평가하는 보상은 `./start_grasp_study.sh --lift`로 시험합니다. 단기 실행은 모델당 65,536스텝을 `runs/studies/ppo_a2c_lift_progress_pilot/`에 저장합니다. `./start_grasp_study.sh --lift --full`은 모델당 단계별 최대 1,000만 스텝을 `runs/studies/ppo_a2c_lift_progress/`에 따로 저장합니다. 이어서 학습하려면 해당 명령 뒤에 `--resume`을 붙입니다.
+
+단계별 학습에서 누적 및 단계별 스텝 상한을 없애려면 `./start_grasp_study.sh --lift --full --unlimited --resume`을 실행합니다. 검증 성공률에 따른 난이도와 단계 승급은 계속 적용됩니다.
+
+## 단일 팔 책장 분류
+
+한 팔로 1kg 물체를 집어 장애물이 없는 세로 3×3 책장의 같은 색 칸에 넣습니다. 위부터 빨강·주황·노랑, 초록·청록·파랑, 보라·분홍·흰색입니다. 모델은 물체 색 9개를 포함해 관측값 64개를 받아 어깨 3축·팔꿈치 3축·집게를 제어합니다.
+
+```bash
+conda activate dual-reacher
+./run_shelf_simulator.sh
+./start_shelf_study.sh --mode both --unlimited --physics-backend cpu --web --local-viewer
+```
+
+단계별 PPO·A2C는 아래 순서로 학습합니다. 난도마다 색별 검증 배치 두 개에서 총 18회 평가하고, 성공률 80% 이상을 두 번 연속 달성하면 해당 모델만 승급합니다.
+
+| 단계 | 과제 | 난도 0–4 |
+| --- | --- | --- |
+| 1 | 빈 집게로 접근해 물체를 집고 3cm 이상 들어 1초 유지 | 집게 시작 높이 6.5, 9.5, 12.5, 15.5, 18.5cm |
+| 2 | 실제 파지 상태에서 같은 색 칸에 넣고 집게를 연 뒤 1초 안착 | 선반 입구까지 파지 시작 거리 약 4, 8, 12, 18, 24cm |
+| 3 | 빈 집게로 전체 과제 수행 | 집게 시작 높이를 높이고, 짧은 운반 배치를 더 자주 뽑는 비율을 줄임 |
+| 4 | 전체 과제를 수행하면서 힘 사용량 절약 | 토크·집게 힘 비용 20, 40, 60, 80, 100% |
+
+통합 PPO·A2C는 처음부터 빈 집게, 전체 배치, 힘 비용 100%로 학습합니다. 단계별 모델은 마지막 난도를 통과하면 종료하고, 통합 모델은 사용자가 중단할 때까지 학습합니다. `--unlimited` 대신 `--total-steps 65536`을 쓰면 단기 실험을 실행합니다.
+
+대시보드에서 이름에 **장애물 없음**이 붙은 책장 실험을 선택하면 영상, 에피소드, 평가 상위 10개와 그래프를 볼 수 있습니다. 기록은 `runs/studies/shelf_no_obstacles/`에 저장됩니다. 입력 크기가 바뀌었으므로 새 실험을 처음 열 때는 새 모델을 초기화합니다. 이후 같은 실험을 재개할 때는 `--resume`을 붙입니다. 로컬 학습 창은 그래픽 데스크톱의 터미널에서 열립니다.
+
+`--verify`는 배치의 물리 검증을 실행합니다. GPU 물리 시험은 MuJoCo Warp가 설치된 `dual-reacher-gpu` Conda 환경에서 `--physics-backend auto`로 실행합니다.
+
+### 집게 접촉력 비교
+
+`./start_shelf_study.sh --tactile --mode both --unlimited --physics-backend cpu --web --local-viewer`로 접촉력 실험 네 모델을 시작합니다. 두 패드가 물체에서 받는 수직 접촉력을 각각 200N 기준으로 로그 정규화해 66개 입력을 사용합니다. 동일한 보상과 검증 배치를 사용하며, 체크포인트와 로그는 `runs/studies/shelf_tactile/`에 저장합니다. 웹에서 **접촉력 센서**가 붙은 실험을 선택합니다. 재개할 때는 같은 명령에 `--resume`을 붙입니다.
 
 ## 웹에서 보기
 
@@ -43,6 +98,10 @@ conda activate dual-reacher
 로컬에 모델별 실시간 창이 열립니다. 짧은 시험은 `runs/studies/three_models_1kg_masked/`에 저장되며 최종 양팔 허용 결과는 각 모델의 `final_unmasked_validation.json`에서 볼 수 있습니다. 장시간 학습은 별도의 `runs/studies/three_models_1kg_masked_full/`에서 처음 시작하며 웹 실험 목록의 **한 팔 마스크 · 장시간 학습**에서 확인합니다. 중단한 장시간 실행을 이어갈 때는 `./start_masked_study.sh --full --resume`을 사용합니다. 웹 화면만 사용하려면 `--no-local-viewer`를 붙입니다.
 
 학습 중 로컬에서도 세 모델의 영상 창을 보려면 활성화된 Conda 환경에서 `./show_training_windows.sh`를 실행합니다. 현재 학습의 실시간 영상에 연결하며, 영상 창을 닫아도 학습은 계속됩니다.
+
+활성 실험을 한 창에서 보려면 `./show_training_windows.sh --all`을 실행합니다. 왼쪽에서 실험을 고르면 해당 모델들이 나란히 표시됩니다. 휠로 확대하고, **실시간 3D**에서는 마우스로 드래그해 회전합니다. 실시간 3D 전송은 업데이트된 코드로 학습을 시작하거나 재개할 때부터 연결됩니다.
+
+모방+강화학습을 웹과 로컬 모니터에 연결하려면 별도 터미널에서 `python -B -m web.demonstration_live`를 실행합니다. `./start_demonstration_study.sh --unlimited --resume`으로 이어서 실행하면 강화학습 중 실제 시뮬레이션 영상이 웹과 로컬 모니터에서 바로 갱신됩니다. 시범 준비, 모방학습, 검증 중에는 마지막 자세를 표시합니다.
 
 별도 안정성 비교 실험은 `python -m evaluation.stability_experiment --output runtime/experiments/stability_trial_1`로 실행합니다. PPO·A2C의 최고 모델 복사본에서 기준 설정·정규화 고정·수집량 확대를 조건별 131,072스텝씩 순차 비교합니다. CPU 한 개를 낮은 우선순위로 사용하며 결과 CSV·JSON·PNG·SVG만 남깁니다. 현재 학습이나 웹에는 자동 적용하지 않습니다.
 

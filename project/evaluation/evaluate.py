@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from simulation.curriculum import make_env, STAGE_NAMES
-from simulation.reward_design import LIFT_SUCCESS_CLEARANCE, PREGRASP_REWARD_SCHEMES
+from simulation.reward_design import LIFT_SUCCESS_CLEARANCE, PREGRASP_REWARD_SCHEMES, UNIFIED_SCHEME
 from training.ppo import ActorCritic, RunningNorm, load_checkpoint, resolve_device
 from simulation.viewer import TrainingViewer
 
@@ -15,9 +15,15 @@ VALIDATION_SEED = 1_000_000_000
 TEST_SEED = 2_000_000_000
 
 
-def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, viewer=None, stop_requested=None, progress_label='Evaluation', env_config=None):
-    env = make_env(env_config,max_steps=max_steps,reward_gamma=gamma)
+def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, viewer=None, stop_requested=None, progress_label='Evaluation', env_config=None, *, progress_callback=None, frame_callback=None):
     config = env_config or {}
+    if config.get('task_mode') == 'shelf_sorting':
+        from evaluation.shelf_evaluation import evaluate_shelf
+        return evaluate_shelf(policy, normalizer, episodes, seed, max_steps, gamma,
+                              env_config=config, stop_requested=stop_requested, progress_callback=progress_callback,
+                              frame_callback=frame_callback)
+    env = make_env(env_config,max_steps=max_steps,reward_gamma=gamma)
+    unified = config.get('reward_scheme') == UNIFIED_SCHEME
     track_lift_height = config.get('stage') == 1 and config.get('reward_scheme') in PREGRASP_REWARD_SCHEMES
     track_start_side = bool(config.get('arm_mask')) or track_lift_height
     records = []
@@ -29,17 +35,25 @@ def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, v
         print(f'{progress_label}' + (f' stage {env_config["stage"]} ({STAGE_NAMES[env_config["stage"]]})' if env_config else '') + f': starting {episodes} episodes (up to {env.max_steps:,} steps each)...', flush=True)
     try:
         for episode in range(episodes):
+            if stop_requested is not None and stop_requested():
+                return None
+            if progress_callback is not None:
+                progress_callback(episode+1, episodes)
             obs, _ = env.reset(seed=seed+episode)
             reached=released=placed=False
             progress=0.
             release_losses=0
             max_gripped_clearance = 0.
+            discounted_return, discount = 0., 1.
             for step in range(env.max_steps):
                 if stop_requested is not None and stop_requested():
                     return None
                 with torch.no_grad():
                     action = policy.sample(torch.as_tensor(normalizer(obs)[None],device=device), deterministic=True)[0][0].cpu().numpy()
                 obs, reward, terminated, truncated, info = env.step(action)
+                if unified:
+                    discounted_return += discount*reward
+                    discount *= gamma
                 reached|=bool(info['carried'] and info['inside_goal'])
                 released|=bool(info['carried'] and info['inside_goal'] and info.get('payload_robot_contacts',info['gripping_arms'])==0)
                 placed|=bool(info['carried'] and info['placed'])
@@ -51,6 +65,8 @@ def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, v
                     max_gripped_clearance = max(max_gripped_clearance, clearance)
                 if viewer is not None and viewer.ready():
                     viewer.send(env.get_state(), f'Evaluation seed {seed+episode}\nStep {step+1}  reward {reward:.3f}\nSuccess {info["is_success"]}  used arms {info["used_arms"].astype(int)}\nEffort {info["episode_effort"]:.3f}\nTorques Nm {np.round(info["motor_torque"],1)}\nGripper N {np.round(info["gripper_force"],1)}')
+                if frame_callback is not None:
+                    frame_callback(env, info, episode + 1, episodes)
                 if terminated or truncated:
                     break
             records.append(dict(episode=episode+1,seed=seed+episode, success=bool(info['is_success']),
@@ -65,6 +81,16 @@ def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, v
             if track_lift_height:
                 records[-1].update(max_gripped_clearance=max_gripped_clearance,
                                    reached_lift_height=max_gripped_clearance >= LIFT_SUCCESS_CLEARANCE-1e-9)
+            if unified:
+                records[-1].update(
+                    {key: info[key] for key in ('scenario', 'initial_side', 'start_mode', 'pickup_progress',
+                                               'first_lift_break', 'first_placement_break', 'handoff_complete',
+                                               'episode_torque', 'episode_gripper', 'collision_total',
+                                               'max_gripped_clearance')},
+                    grasped=info['pickup_observed'], lifted=info['episode_lifted'],
+                    goal_reached=info['episode_goal_reached'], released_in_goal=info['episode_released_in_goal'],
+                    placed=info['episode_placed'], discounted_return=discounted_return,
+                    termination='success' if info['is_success'] else 'fall' if info['fallen'] else 'timeout')
             completed = episode+1
             if progress_label and (completed % 5 == 0 or completed == episodes):
                 successes = sum(r['success'] for r in records)
@@ -94,7 +120,54 @@ def evaluate_policy(policy, normalizer, episodes, seed, max_steps, gamma=.999, v
             if cases:
                 result[f'{side}_success_rate'] = float(np.mean([r['success'] for r in cases]))
                 result[f'{side}_grasp_rate'] = float(np.mean([r['grasped'] for r in cases]))
+    if unified:
+        result['successful_torque'] = float(np.mean([r['episode_torque'] for r in successes])) if successes else None
+        result['by_side'] = {side: _transport_summary([r for r in records if r['initial_side'] == side])
+                             for side in ('left', 'right')}
+        result['by_scenario'] = {scenario: _transport_summary([r for r in records if r['scenario'] == scenario])
+                                 for scenario in ('solo', 'obstacle', 'handoff')}
     return result
+
+
+def _transport_summary(records):
+    return dict(episodes=len(records), successes=sum(r['success'] for r in records),
+                grasps=sum(r['grasped'] for r in records), lifts=sum(r['lifted'] for r in records),
+                handoffs=sum(r['handoff_complete'] for r in records))
+
+
+def evaluate_unified(policy, normalizer, max_steps, env_config, *, stop_requested=None, test=False,
+                     progress_callback=None, frame_callback=None):
+    from simulation.unified_catalog import (
+        SPLIT_COUNTS, TEST_COLD, TEST_WARM, VALIDATION_COLD, VALIDATION_WARM,
+        VALIDATION_EPISODES, WARM_VALIDATION_EPISODES,
+    )
+    cold_count = 2*sum(SPLIT_COUNTS['test']) if test else VALIDATION_EPISODES
+    total = cold_count + WARM_VALIDATION_EPISODES
+    options = dict(stop_requested=stop_requested, progress_label=None, env_config=env_config)
+    cold_progress = (lambda episode, _: progress_callback(episode, total)) if progress_callback else None
+    warm_progress = (lambda episode, _: progress_callback(cold_count+episode, total)) if progress_callback else None
+    cold_frame = (lambda env, info, episode, _: frame_callback(env, info, episode, total)) if frame_callback else None
+    warm_frame = (lambda env, info, episode, _: frame_callback(env, info, cold_count + episode, total)) if frame_callback else None
+    cold = evaluate_policy(policy, normalizer, cold_count, TEST_COLD if test else VALIDATION_COLD, max_steps,
+                           progress_callback=cold_progress, frame_callback=cold_frame, **options)
+    if cold is None:
+        return None
+    warm = evaluate_policy(policy, normalizer, WARM_VALIDATION_EPISODES,
+                           TEST_WARM if test else VALIDATION_WARM, max_steps, progress_callback=warm_progress,
+                           frame_callback=warm_frame, **options)
+    if warm is None:
+        return None
+    cold['warm_evaluation'] = warm
+    return cold
+
+
+def unified_ranking(result):
+    # Compare the common cold validation first. Keep a promising handler when
+    # no policy has managed a complete pick and place yet.
+    if result['success_rate'] > 0:
+        return (result['success_rate'], -result['successful_torque'], result['mean_return'])
+    return (0., result['release_rate'], result['goal_reach_rate'], result['lift_rate'],
+            result['grasp_rate'], result['mean_goal_progress'], result['mean_return'])
 
 
 def ranking(result):

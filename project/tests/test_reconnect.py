@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from web.live_access import read_credentials
 from web.reconnect import SITE, SetupError, load_profile, reconnect, start_broker, start_tunnel, tunnel_pid
+from web.study_connection import close_connections, connect_study
 
 
 PROFILE = dict(origin=SITE, site_token='test-only-site-token', stream_token='s' * 64, stream_port=8767)
@@ -63,6 +64,26 @@ class ReconnectTests(unittest.TestCase):
             with patch('web.reconnect.tunnel_pid', return_value=123), patch('web.reconnect.subprocess.Popen') as spawn:
                 self.assertEqual(start_tunnel(folder), ('https://existing.trycloudflare.com', 123))
                 spawn.assert_not_called()
+
+    def test_comparison_keeps_local_feed_when_one_tunnel_fails(self):
+        folder = Path('/tmp/study')
+        tunnel = dict(folder=folder/'a2c', port=58102, pid=123)
+        with patch('web.study_connection.read_credentials', return_value=PROFILE), \
+                patch('web.study_connection.register_study'), \
+                patch('web.study_connection.connect_algorithm_stream',
+                      side_effect=[SetupError('Cloudflare HTTP 429'), tunnel]) as connect, \
+                patch('web.study_connection.free_port', return_value=58101), \
+                patch('builtins.print'):
+            connections = connect_study(folder, 'comparison', ('ppo', 'a2c', 'sac'), folder, 1,
+                                        None, active={'ppo', 'a2c'})
+        self.assertEqual(connect.call_count, 2)
+        self.assertEqual(connections, dict(ppo=dict(port=58101), a2c=tunnel))
+
+        with patch('web.study_connection.tunnel_pid', return_value=123) as find, \
+                patch('web.study_connection.os.kill') as kill:
+            close_connections(connections)
+        find.assert_called_once_with(tunnel['folder'], tunnel['port'])
+        kill.assert_called_once_with(tunnel['pid'], signal.SIGTERM)
 
     def test_cold_start_broker_passes_secrets_in_stdin_and_serves_private_socket(self):
         with tempfile.TemporaryDirectory() as directory:

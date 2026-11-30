@@ -1,0 +1,11 @@
+name: shelf-mink-ik
+channels:
+  - defaults
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - mink==1.4.0
+      - mujoco==3.11.0
+      - qpsolvers==4.13.0
+      - daqp==0.11.2

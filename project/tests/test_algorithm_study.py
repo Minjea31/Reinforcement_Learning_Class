@@ -100,6 +100,15 @@ class AlgorithmStudyTests(unittest.TestCase):
     def test_only_three_continuous_control_algorithms_are_available(self):
         self.assertEqual(ALGORITHMS,('ppo','a2c','sac'))
 
+    def test_unlimited_training_seed_wrap_avoids_reserved_ranges(self):
+        config=dict(stage=1,task_version=2,layout_mode='random_approach')
+        worker=EpisodeSeeds(make_env(config),2,seed_limit=3)
+        try:
+            self.assertEqual([worker.reset()[1]['scenario_seed'] for _ in range(3)], [2,0,1])
+            self.assertEqual(worker.next_seed,5)
+        finally:
+            worker.close()
+
     def test_nth_episode_layout_matches_across_independent_algorithms(self):
         config=dict(stage=1,difficulty=0.,effort_scale=0.,task_version=2,layout_mode='random_approach')
         left=EpisodeSeeds(make_env(config),31);right=EpisodeSeeds(make_env(config),31)

@@ -6,15 +6,16 @@ import numpy as np
 
 from simulation.arm_initialization import _home_action, randomize_arms
 from simulation.dual_reacher import MAX_ROT, quat_rotvec
+from simulation.grasp_quality import CENTERED_GRIP_WEIGHT, CENTERED_PICKUP_SUFFIX, grasp_quality
 from simulation.layout_sampling import solo_layout
 from simulation.placement_curriculum import PlacementCurriculumEnv
-from simulation.reward_design import (PREGRASP_REWARD_SCHEMES, STUDY_REWARD_VERSIONS,
+from simulation.reward_design import (PREGRASP_REWARD_SCHEMES, STUDY_REWARD_VERSIONS, UNIFIED_SCHEME,
                                       RewardState, compute_reward, lift_condition,
                                       placement_condition)
 
 
 class StudyCurriculumEnv(PlacementCurriculumEnv):
-    def __init__(self,layout_mode='progressive',reward_scheme='reviewed',arm_mask=None,**kwargs):
+    def __init__(self,layout_mode='progressive',reward_scheme='reviewed',arm_mask=None,centered_pickup=False,**kwargs):
         if layout_mode!='progressive' or reward_scheme not in STUDY_REWARD_VERSIONS:
             raise ValueError('Unsupported study curriculum')
         if arm_mask not in (None, 'single', 'mixed', 'both'):
@@ -23,15 +24,20 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
             raise ValueError('Grasp progress uses both arms throughout the curriculum')
         self.reward_scheme = reward_scheme
         self.reward_version = STUDY_REWARD_VERSIONS[reward_scheme]
+        self.centered_pickup = centered_pickup
+        if centered_pickup:
+            self.reward_version += CENTERED_PICKUP_SUFFIX
         self.arm_mask = arm_mask
         self._mask_reset_side = None
         self._mask_single = arm_mask == 'single'
         self._study_initializing=True
         self.lift_hold=0.;self.placement_hold=0.;self.qualified=False;self.ever_lifted=False
         super().__init__(layout_mode='random_all',**kwargs)
+        if centered_pickup or reward_scheme in PREGRASP_REWARD_SCHEMES:
+            self.gripper_pads = [tuple(self.id(mujoco.mjtObj.mjOBJ_GEOM, f'{arm}_pad_{pad}')
+                                       for pad in ('a', 'b')) for arm in ('left', 'right')]
         if reward_scheme in PREGRASP_REWARD_SCHEMES:
-            pads = np.array([[self.id(mujoco.mjtObj.mjOBJ_GEOM, f'{arm}_pad_{pad}')
-                              for pad in ('a', 'b')] for arm in ('left', 'right')])
+            pads = np.asarray(self.gripper_pads)
             finger_joints = [self.id(mujoco.mjtObj.mjOBJ_JOINT, f'{arm}_finger_{pad}_joint')
                              for arm in ('left', 'right') for pad in ('a', 'b')]
             pad_centers = self.model.body_pos[self.model.geom_bodyid[pads], 1]
@@ -86,6 +92,7 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         return False
 
     def reset(self,*,seed=None,options=None):
+        self.best_centered_grip = 0.
         if self._study_initializing:return super().reset(seed=seed,options=options)
         if self.arm_mask:
             # Consecutive seeds alternate sides. Both-enabled evaluation reuses
@@ -124,6 +131,8 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         values=dict(config)
         if values.pop('reward_scheme',self.reward_scheme) != self.reward_scheme:
             raise ValueError('Cannot change the reward scheme during a study')
+        if values.pop('centered_pickup', self.centered_pickup) != self.centered_pickup:
+            raise ValueError('Cannot change the pickup reward during a study')
         arm_mask = values.pop('arm_mask', self.arm_mask)
         if self.reward_scheme in PREGRASP_REWARD_SCHEMES and arm_mask is not None:
             raise ValueError('Grasp progress uses both arms throughout the curriculum')
@@ -150,7 +159,8 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         axes=[self.data.site_xmat[s].reshape(3,3)[:,1] for s in self.sites]
         alignments=np.clip([abs(float(np.dot(axis,rotation[:,1]))) for axis in axes],0.,1.)
         pregrasp = (self._pregrasp_progress(distances, alignments, info['pad_normal_forces'])
-                    if self.reward_scheme in PREGRASP_REWARD_SCHEMES and self.stage == 1 else (0., 0.))
+                    if self.reward_scheme in PREGRASP_REWARD_SCHEMES
+                    and (self.stage == 1 or self.reward_scheme == UNIFIED_SCHEME) else (0., 0.))
         return RewardState(tuple(distances),closing_alignments=tuple(alignments),pregrasp_progress=pregrasp,
             grasped=tuple(info['grasped']),grasp_seconds=tuple(self.grasp_seconds),used_arms=tuple(bool(v) for v in self.used_arms),
             clearance=float(info['payload_position'][2]-info['vertical_half_extent']-.6),lift_hold_seconds=self.lift_hold,
@@ -161,11 +171,7 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
             obstacle_contacts=info['obstacle_contacts'],arm_contacts=info['arm_contacts'],torque_integral=info.get('torque_integral',0.),
             gripper_integral=info.get('grip_integral',info.get('gripper_integral',0.)),fallen=bool(info['payload_position'][2]<.48))
 
-    def step(self,action):
-        # Advance physics once, then calculate only this version's progress and
-        # reward. Calling the legacy step also updated incompatible carry/goal
-        # histories before our own task had assessed this transition.
-        before=self.reward_state(super().info())
+    def _advance_study_step(self, action):
         if self._mask_single:
             action = np.asarray(action, dtype=float).copy()
             if action.shape != (14,) or not np.isfinite(action).all():
@@ -180,6 +186,13 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         self.grasp_seconds=np.where(info['grasped'],np.minimum(.1,self.grasp_seconds+self.dt),0.)
         self.used_arms|=self.grasp_seconds>=.1-1e-9
         info.update(torque_integral=torque_integral,gripper_integral=gripper_integral)
+        return info
+
+    def step(self,action):
+        # Sample the previous task state and advance physics exactly once.
+        before=self.reward_state(super().info())
+        info=self._advance_study_step(action)
+        torque_integral,gripper_integral=info['torque_integral'],info['gripper_integral']
         after=self.reward_state(info)
         self.lift_hold=self.lift_hold+self.dt if lift_condition(after) else 0.
         if self.lift_hold>=.2-1e-9:self.qualified=True;self.ever_lifted=True
@@ -192,6 +205,13 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         after=replace(after,placement_hold_seconds=self.placement_hold)
         result=compute_reward(before,after,stage=self.stage,gamma=self.reward_gamma,dt=self.dt,
                               effort_scale=self.effort_scale,reward_scheme=self.reward_scheme)
+        if self.centered_pickup and self.stage == 1:
+            quality = max((grasp_quality(self.model, self.data, self.payload_geom, pads, depth=True)
+                           for pads, seconds in zip(self.gripper_pads, self.grasp_seconds)
+                           if seconds >= .1 - 1e-9), default=0.)
+            improvement = max(0., quality - self.best_centered_grip)
+            self.best_centered_grip += improvement
+            result.terms['centered_grip'] = result.breakdown['centered_grip'] = CENTERED_GRIP_WEIGHT * improvement
         self.episode_return+=result.total
         self.episode_effort+=torque_integral+.25*gripper_integral
         # Compatibility fields for state snapshots and older viewers agree
@@ -236,8 +256,11 @@ class StudyCurriculumEnv(PlacementCurriculumEnv):
         state['study_reward']={name:getattr(self,name) for name in ('lift_hold','placement_hold','qualified','ever_lifted','initial_goal_distance')}
         if self.arm_mask:
             state['study_reward']['_mask_single'] = self._mask_single
+        if self.centered_pickup:
+            state['study_reward']['best_centered_grip'] = self.best_centered_grip
         return state
 
     def set_state(self,state):
+        self.best_centered_grip = 0.
         for name,value in state.get('study_reward',{}).items():setattr(self,name,value)
         return super().set_state(state)

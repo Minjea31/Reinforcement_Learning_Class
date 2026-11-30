@@ -4,6 +4,7 @@ Each process owns its curriculum controller. The progressive default enables
 the reviewed reward and advances only this model's difficulty after validation.
 """
 import argparse
+import fcntl
 import hashlib
 import math
 from datetime import datetime, timezone
@@ -20,10 +21,15 @@ import torch
 
 from evaluation.evaluate import evaluate_policy, curriculum_ranking
 from simulation.curriculum import make_env,Curriculum
-from simulation.reward_design import PREGRASP_REWARD_SCHEMES, STUDY_REWARD_VERSIONS
-from training.algorithms import ALGORITHMS, EpisodeSeeds, EvaluationPolicy, build_model
-from training.history import TrainingHistory, atomic_json
-from training.study_budget import learn_exact, restore_stage_start, stage_deadline, stage_progress
+from simulation.grasp_quality import CENTERED_PICKUP_SUFFIX
+from simulation.reward_design import (
+    PREGRASP_REWARD_SCHEMES, STUDY_REWARD_VERSIONS, UNIFIED_ASSISTED_REWARD,
+    UNIFIED_MILESTONE_REWARD, UNIFIED_SCHEME,
+)
+from training.algorithms import ALGORITHMS, TRAINING_SEED_LIMIT, EpisodeSeeds, EvaluationPolicy, build_model
+from training.history import TrainingHistory, atomic_json, reconcile_unified_history
+from training.study_budget import learn_exact, restore_stage_start, stage_deadline, stage_progress, step_label
+from training.study_checkpoint import RESUME_STATE, recover_unified_bundle, restore_rollout_state, save_bundle
 from training.study_monitor import StudyMonitor
 from web.live_training import LiveTrainingFeed
 
@@ -32,7 +38,10 @@ def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--algorithm', choices=ALGORITHMS, required=True)
     p.add_argument('--run-dir', required=True)
-    p.add_argument('--total-steps', type=int, default=20_000_000)
+    budget = p.add_mutually_exclusive_group()
+    budget.add_argument('--total-steps', type=int, default=20_000_000)
+    budget.add_argument('--unlimited', dest='total_steps', action='store_const', const=None,
+                        help='Train without a total step ceiling')
     p.add_argument('--stage-max-steps', type=int, help='Maximum environment steps in each stage')
     p.add_argument('--stage', type=int, choices=(1, 2, 3, 4), default=1)
     p.add_argument('--level', type=int, choices=range(5), default=0)
@@ -40,10 +49,14 @@ def parser():
     p.add_argument('--reward-scheme', choices=STUDY_REWARD_VERSIONS, default='reviewed')
     p.add_argument('--payload-mass', type=float, default=1.)
     p.add_argument('--pickup-checkpoint', help='Common frozen native PPO .pt teacher for stage-two initial states')
+    p.add_argument('--unified-catalog', help='Physically verified reset catalog for the unified transport task')
+    p.add_argument('--unified-milestones', action='store_true',
+                   help='Credit first physical pickup and transport milestones')
     p.add_argument('--seed', type=int, default=31)
     p.add_argument('--device', choices=('cpu', 'cuda'), default='cpu')
     p.add_argument('--rollout-steps', type=int, default=256)
     p.add_argument('--fixed-study-normalization', help='Shared calibration file for the stage-one arm-mask study')
+    p.add_argument('--centered-pickup',action='store_true',help='Reward centered, deep grasps in stage one')
     p.add_argument('--eval-every', type=int, default=25_600)
     p.add_argument('--save-every',type=int,default=25_600)
     p.add_argument('--eval-episodes', type=int, default=50)
@@ -66,11 +79,14 @@ def parser():
 
 
 def validate(args):
-    if args.rollout_steps < 2 or args.total_steps < 1 or args.eval_every < 1 or args.eval_episodes < 1:
+    total = args.total_steps
+    if (args.rollout_steps < 2 or (total is not None and total < 1)
+            or args.eval_every < 1 or args.eval_episodes < 1):
         raise ValueError('Steps and episode counts must be positive; rollout must contain at least two steps')
     if args.stage_max_steps is not None and args.stage_max_steps < 1:
         raise ValueError('--stage-max-steps must be positive')
-    if args.stage_max_steps is None and args.algorithm in ('ppo', 'a2c') and args.total_steps % args.rollout_steps:
+    if (total is not None and args.reward_scheme != UNIFIED_SCHEME and args.stage_max_steps is None
+            and args.algorithm in ('ppo', 'a2c') and total % args.rollout_steps):
         raise ValueError('On-policy total steps must be a multiple of --rollout-steps')
     if args.buffer_size < 2 or args.learning_starts < 0:
         raise ValueError('Invalid replay-buffer configuration')
@@ -83,8 +99,19 @@ def validate(args):
         raise ValueError('--auto-stages needs progressive layouts and automatic levels')
     if args.reward_scheme in PREGRASP_REWARD_SCHEMES and (args.layout_mode != 'progressive' or args.fixed_study_normalization):
         raise ValueError('Grasp progress requires the progressive layout with both arms available')
-    if args.seed < 0 or args.seed + args.total_steps >= 1_000_000_000:
+    if args.centered_pickup and (args.layout_mode != 'progressive' or args.reward_scheme == UNIFIED_SCHEME
+                                or args.algorithm == 'sac'):
+        raise ValueError('--centered-pickup requires a progressive PPO or A2C curriculum')
+    if not 0 <= args.seed < TRAINING_SEED_LIMIT or (
+            total is not None and args.seed+total >= TRAINING_SEED_LIMIT):
         raise ValueError('Training reset seeds must remain below the held-out validation range')
+    if args.reward_scheme == UNIFIED_SCHEME:
+        if (args.algorithm not in ('ppo', 'a2c') or args.auto_levels or args.auto_stages
+                or args.stage != 3 or args.level != 0 or args.payload_mass != 1.
+                or args.pickup_checkpoint or not args.unified_catalog):
+            raise ValueError('Unified transport needs an approved catalog, PPO/A2C and no curriculum')
+    elif args.unified_catalog or args.unified_milestones:
+        raise ValueError('Unified catalogs and milestones require the unified transport reward')
     if args.fixed_study_normalization:
         from training.fixed_study_normalization import CALIBRATION_SEED
         if (args.stage != 1 or args.layout_mode != 'progressive'
@@ -92,29 +119,10 @@ def validate(args):
             raise ValueError('The arm-mask study starts in progressive stage 1 with a 1 kg payload')
         if args.eval_episodes % 2:
             raise ValueError('Use an even evaluation count for balanced left and right scenarios')
-        if args.seed + args.total_steps >= CALIBRATION_SEED:
+        if args.seed >= CALIBRATION_SEED or (total is not None and args.seed+total >= CALIBRATION_SEED):
             raise ValueError('Training reset seeds must remain below the calibration range')
     if args.device == 'cuda' and not torch.cuda.is_available():
         raise ValueError('CUDA is unavailable')
-
-
-def save_bundle(run, model, normalizer, config, reset_seed, name,include_buffer=True):
-    temporary = run / (name+'.partial')
-    if temporary.exists():shutil.rmtree(temporary)
-    temporary.mkdir(parents=True)
-    model.save(temporary/'model.zip')
-    normalizer.save(temporary/'normalization.pkl')
-    if config['algorithm']=='sac' and include_buffer:
-        model.save_replay_buffer(temporary/'replay_buffer.pkl')
-    files={name:hashlib.sha256((temporary/name).read_bytes()).hexdigest() for name in ('model.zip','normalization.pkl')}
-    atomic_json(temporary/'metadata.json', dict(format='stable_baselines3',steps=model.num_timesteps,
-                next_reset_seed=reset_seed,config=config.copy(),env_config=config['env_config'].copy(),files=files))
-    target = run/name
-    backup = run/(name+'.previous')
-    if backup.exists():shutil.rmtree(backup)
-    if target.exists():os.replace(target, backup)
-    os.replace(temporary, target)
-    if backup.exists():shutil.rmtree(backup)
 
 
 def freeze_policy(run, target):
@@ -148,51 +156,122 @@ def next_validation(steps, interval, stage_start):
 
 
 def main():
-    from stable_baselines3 import A2C, PPO, SAC
-    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
-
     p = parser();args = p.parse_args()
     try:validate(args)
     except ValueError as error:p.error(str(error))
     torch.set_num_threads(1)
     run = Path(args.run_dir).resolve()
-    if run.exists() and any(run.iterdir()) and not args.resume:
+    if args.reward_scheme != UNIFIED_SCHEME:
+        return train_run(args, p, run)
+    run.mkdir(parents=True,exist_ok=True)
+    with (run/'.trainer.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print(f'Unified learner already running in {run}', file=sys.stderr)
+            return 75
+        return train_run(args, p, run)
+
+
+def train_run(args, p, run):
+    from stable_baselines3 import A2C, PPO, SAC
+    from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
+
+    if run.exists() and not args.resume and any(item.name != '.trainer.lock' for item in run.iterdir()):
         p.error('Run directory is not empty; use a new directory or --resume')
     run.mkdir(parents=True,exist_ok=True)
     env_config = dict(stage=args.stage,difficulty=args.level/4.,effort_scale=args.level/4. if args.stage==4 else 0.,
                       task_version=2,pickup_checkpoint=args.pickup_checkpoint,layout_mode=args.layout_mode,payload_mass=args.payload_mass)
     if args.layout_mode=='progressive':env_config['reward_scheme']=args.reward_scheme
+    unified = args.reward_scheme == UNIFIED_SCHEME
+    catalog_hash = None
+    near_pickup = False
+    assisted = False
+    if unified:
+        from simulation.unified_catalog import ASSISTED_START_BLOCK, read_catalog
+        catalog_path = Path(args.unified_catalog).resolve()
+        try:
+            catalog, catalog_hash = read_catalog(catalog_path)
+            near_pickup = bool(catalog.get('near_pickup'))
+            assisted = bool(catalog.get('assisted_start'))
+            if assisted and not args.unified_milestones:
+                raise ValueError('The assisted catalog requires --unified-milestones')
+        except (OSError, ValueError) as error:
+            p.error(str(error))
+        env_config['unified_catalog'] = str(catalog_path)
     config = dict(vars(args),run_dir=str(run),resume=str(run/'latest') if args.resume else None,curriculum=True,num_envs=1,physics_backend='cpu',
                   task_version=2,reward_version=STUDY_REWARD_VERSIONS[args.reward_scheme] if args.layout_mode=='progressive' else 'existing_v2',
                   policy_version='bounded_v2',normalization_version='bounded_task_state_v1',
                   observation_version='reward_state_v4',action_mode='continuous_14',
                   framework='sb3',web_run_name=args.web_run_name or args.study_id+'_'+args.algorithm,env_config=env_config)
+    if unified:
+        config.update(task_mode=UNIFIED_SCHEME, unified_catalog_sha256=catalog_hash,
+                      observation_version='unified_transport_obs_v1')
+        if near_pickup:
+            config['unified_near_pickup'] = True
+        if args.unified_milestones:
+            env_config['unified_milestones'] = True
+            config.update(reward_version=UNIFIED_MILESTONE_REWARD,
+                          observation_version='unified_transport_milestones_obs_v1')
+        if assisted:
+            config.update(unified_assisted=True, reward_version=UNIFIED_ASSISTED_REWARD,
+                          observation_version='unified_transport_milestones_obs_v2',
+                          assisted_start_block=ASSISTED_START_BLOCK)
     fixed = None
+    seed_limit = TRAINING_SEED_LIMIT
     if args.fixed_study_normalization:
-        from training.fixed_study_normalization import FixedObservation, VERSION, load_fixed_stats
+        from training.fixed_study_normalization import CALIBRATION_SEED, FixedObservation, VERSION, load_fixed_stats
+        seed_limit = CALIBRATION_SEED
         calibration = Path(args.fixed_study_normalization).resolve()
         fixed = load_fixed_stats(calibration)
         env_config['arm_mask'] = 'single'
         config.update(normalization_version=VERSION, observation_version='reward_state_v4_arm_mask_v1',
                       observation_dim=107, fixed_stats_sha256=hashlib.sha256(calibration.read_bytes()).hexdigest())
     previous = None
+    migrate_centered = False
     if args.resume:
-        if not (run/'latest').exists() and (run/'latest.previous').exists():
-            os.replace(run/'latest.previous',run/'latest')
-        metadata=run/'latest/metadata.json'
-        if not metadata.exists():p.error('No completed study checkpoint found in latest/')
-        previous=json.loads(metadata.read_text())
-        keys=('algorithm','layout_mode','payload_mass','seed','device','rollout_steps','buffer_size','learning_starts','pickup_checkpoint','reward_version','policy_version','normalization_version','observation_version','max_steps')
+        if unified:
+            try:
+                previous = recover_unified_bundle(run)
+            except ValueError as error:
+                p.error(str(error))
+        else:
+            if not (run/'latest').exists() and (run/'latest.previous').exists():
+                os.replace(run/'latest.previous',run/'latest')
+            metadata=run/'latest/metadata.json'
+            if not metadata.exists():p.error('No completed study checkpoint found in latest/')
+            previous=json.loads(metadata.read_text())
+        keys=('algorithm','layout_mode','payload_mass','seed','device','rollout_steps','buffer_size','learning_starts','pickup_checkpoint','policy_version','normalization_version','observation_version','max_steps')
         if fixed is not None:
             keys += ('fixed_stats_sha256', 'eval_episodes')
-        if any(config[k]!=previous['config'].get(k) for k in keys):
+        if unified:
+            keys += ('unified_catalog_sha256',)
+        if assisted:
+            keys += ('assisted_start_block',)
+        saved_centered = bool(previous['env_config'].get('centered_pickup'))
+        migrate_centered = args.centered_pickup and not saved_centered
+        expected_reward = config['reward_version'] + (CENTERED_PICKUP_SUFFIX if saved_centered else '')
+        if (any(config[k]!=previous['config'].get(k) for k in keys)
+                or expected_reward != previous['config'].get('reward_version')):
             p.error('Resume requires the same model, environment and optimizer configuration')
         original_stage = previous['config'].get('initial_stage', previous['config']['stage'])
         if args.stage != original_stage:
             p.error('Resume requires the original starting stage')
-        if previous['steps']>=args.total_steps:p.error('Increase --total-steps to resume')
+        deadline = stage_deadline(config)
+        if unified and deadline is not None and previous['steps'] > deadline:
+            p.error('The unified budget must include the saved checkpoint step')
+        if not unified and args.total_steps is not None and previous['steps']>=args.total_steps:
+            p.error('Increase --total-steps to resume')
     controller=Curriculum(**previous['config']['level_controller']) if previous and previous['config'].get('level_controller') else Curriculum(stage=args.stage,level=args.level,task_version=2)
+    if args.centered_pickup or (previous and previous['env_config'].get('centered_pickup')):
+        config.update(centered_pickup=True, reward_version=config['reward_version'] + CENTERED_PICKUP_SUFFIX)
+        config['centered_pickup_start_steps'] = (
+            previous['config'].get('centered_pickup_start_steps', previous['steps']) if previous else 0)
+        env_config['centered_pickup'] = True
+        if migrate_centered and controller.stage == 1:
+            controller.passes = 0
     config['initial_stage'] = args.stage
+    config['level_pass_steps'] = dict(previous['config'].get('level_pass_steps', {})) if previous else {}
     try:
         config['stage_start_steps'] = restore_stage_start(run, previous, args.stage, controller.stage)
     except ValueError as error:
@@ -204,7 +283,9 @@ def main():
         controller.stage_complete = False
     apply_curriculum_config(config, controller, pickup_checkpoint)
     atomic_json(run/'config.json',config)
-    raw=EpisodeSeeds(make_env(env_config,max_steps=args.max_steps), previous['next_reset_seed'] if previous else args.seed)
+    raw=EpisodeSeeds(make_env(env_config,max_steps=args.max_steps),
+                     previous['next_reset_seed'] if previous else args.seed, log_seed=assisted,
+                     seed_limit=seed_limit)
     vec=DummyVecEnv([lambda:FixedObservation(raw, fixed) if fixed is not None else raw])
     env=None;journal=None;model=None;monitor=None;live=LiveTrainingFeed(None,None,run);stopping=False;failed=True;best=(-1,)
     old_handlers={}
@@ -216,7 +297,8 @@ def main():
         if fixed is not None:
             env, normalizer = vec, fixed
         else:
-            env=VecNormalize.load(run/'latest/normalization.pkl',vec) if previous else ContextNormalize(vec,norm_obs=True,norm_reward=False,clip_obs=10.)
+            env=VecNormalize.load(run/'latest/normalization.pkl',vec) if previous else ContextNormalize(
+                vec,norm_obs=True,norm_reward=False,clip_obs=10.,preserve_handoff=assisted)
             env.norm_reward=False
             normalizer = env
         classes=dict(ppo=PPO,a2c=A2C,sac=SAC)
@@ -227,11 +309,21 @@ def main():
         # SB3 seeds VecEnv during model construction/loading. Preserve the
         # journal's next episode seed rather than restarting at the base seed.
         env.seed(raw.next_seed)
+        if unified and previous:
+            if model.num_timesteps != previous['steps']:
+                raise ValueError('Unified model steps do not match its checkpoint metadata')
+            if 'jobs' in previous:
+                restore_rollout_state(run/'latest'/RESUME_STATE, model, normalizer, raw)
+            reconcile_unified_history(run, model.num_timesteps)
         journal=TrainingHistory(run,config,model.num_timesteps)
         if args.web:
             from web.live_access import read_credentials,ensure_history_watcher
-            credentials=read_credentials(args.connection_dir)
-            live=LiveTrainingFeed(credentials['origin'],credentials['site_token'],run,args.stream_port,credentials['stream_token'])
+            try:
+                credentials=read_credentials(args.connection_dir)
+                live=LiveTrainingFeed(credentials['origin'],credentials['site_token'],run,args.stream_port,credentials['stream_token'])
+            except (OSError,ValueError,RuntimeError) as error:
+                if not unified:raise
+                print(f'웹 인증 연결 대기 · {type(error).__name__}', flush=True)
             ensure_history_watcher(run,args.connection_dir,os.getpid())
             with (run/'mission_replays.log').open('ab',buffering=0) as log:
                 subprocess.Popen([sys.executable,'-B','-m','web.algorithm_replays','--run-dir',str(run),
@@ -242,9 +334,24 @@ def main():
         for sig in (signal.SIGINT,signal.SIGTERM):old_handlers[sig]=signal.signal(sig,stop)
         started=time.monotonic();start_steps=model.num_timesteps
         monitor=StudyMonitor(journal,raw,live,config,lambda:stopping)
+        if unified:
+            from training.unified_study import run_unified
+            run_unified(model, normalizer, monitor, previous)
+            failed=False
+            return 0
+
+        def check_policy(stage, level):
+            policy = EvaluationPolicy(model, args.algorithm)
+            return evaluate_policy(policy, normalizer.normalize_obs, args.eval_episodes,
+                1_000_000_000+stage*1_000_000+level*10_000, args.max_steps, .999,
+                stop_requested=lambda:stopping, progress_label=None, env_config=env_config,
+                progress_callback=journal.evaluation_progress(model.num_timesteps),
+                frame_callback=monitor.evaluation_frames(model.num_timesteps))
+
         interval=max(args.rollout_steps,(args.eval_every//args.rollout_steps)*args.rollout_steps)
         save_interval=max(args.rollout_steps,(args.save_every//args.rollout_steps)*args.rollout_steps)
-        validation_start = config['stage_start_steps'] if args.stage_max_steps is not None else 0
+        stage_schedule = args.stage_max_steps is not None or args.total_steps is None
+        validation_start = config['stage_start_steps'] if stage_schedule else 0
         next_eval=next_validation(model.num_timesteps,interval,validation_start)
         first_eval=validation_start+args.rollout_steps*8
         if model.num_timesteps<first_eval:
@@ -257,19 +364,22 @@ def main():
         if previous is None:save_bundle(run,model,normalizer,config,raw.next_seed,'latest')
         while not stopping and not (args.auto_stages and controller.completed):
             deadline = stage_deadline(config)
-            if model.num_timesteps >= deadline:
+            if deadline is not None and model.num_timesteps >= deadline:
                 break
-            chunk=min(save_interval,next_eval-model.num_timesteps,deadline-model.num_timesteps)
+            chunk=min(save_interval,next_eval-model.num_timesteps)
+            if deadline is not None:
+                chunk=min(chunk,deadline-model.num_timesteps)
             milestone=(model.num_timesteps//args.record_every+1)*args.record_every if args.record_every else None
             if milestone:
                 boundary=math.ceil(milestone/args.rollout_steps)*args.rollout_steps
                 chunk=min(chunk,boundary-model.num_timesteps)
-            if args.stage_max_steps is None:
+            if not stage_schedule:
                 model.learn(total_timesteps=chunk,reset_num_timesteps=False,callback=monitor)
             else:
                 learn_exact(model, chunk, monitor, lambda:stopping)
             monitor.log(force=True)
-            should_evaluate=model.num_timesteps>=next_eval or model.num_timesteps>=deadline
+            should_evaluate=model.num_timesteps>=next_eval or (
+                deadline is not None and model.num_timesteps>=deadline)
             phase='stopped' if stopping else 'evaluating' if should_evaluate else 'training'
             journal.status(phase,model.num_timesteps)
             live.status(dict(phase=phase,steps=model.num_timesteps,updates=model._n_updates,
@@ -277,9 +387,7 @@ def main():
             if not stopping and should_evaluate:
                 stage, level = controller.stage, controller.level
                 next_eval=next_validation(model.num_timesteps,interval,validation_start)
-                result=evaluate_policy(EvaluationPolicy(model,args.algorithm),normalizer.normalize_obs,args.eval_episodes,
-                    1_000_000_000+stage*1_000_000+level*10_000,args.max_steps,.999,
-                    stop_requested=lambda:stopping,progress_label=None,env_config=env_config)
+                result=check_policy(stage, level)
                 if result is not None:
                     progress = stage_progress(config, model.num_timesteps)
                     result.update(algorithm=args.algorithm,steps=model.num_timesteps, **progress)
@@ -296,18 +404,21 @@ def main():
                         action_mode=config['action_mode'],validation_level=level,stage=stage,
                         updated_at=datetime.now(timezone.utc).isoformat(), **progress))
                     live.status(dict(phase='training',validation_level=level,validation_success_rate=result['success_rate'],validation_grasp_rate=result['grasp_rate'],validation_lift_rate=result['lift_rate']))
-                    print(f'{args.algorithm.upper()}: {model.num_timesteps:,}/{args.total_steps:,} success {result["success_rate"]:.1%}',flush=True)
+                    print(f'{args.algorithm.upper()}: {step_label(model.num_timesteps,args.total_steps)} success {result["success_rate"]:.1%}',flush=True)
                     candidate = Curriculum(**controller.state_dict())
-                    if args.auto_levels and candidate.observe(
+                    promoted = args.auto_levels and candidate.observe(
                             result['success_rate'],model.num_timesteps,
-                            locked_stage=None if args.auto_stages else stage,min_steps=args.min_level_steps):
+                            locked_stage=None if args.auto_stages else stage,min_steps=args.min_level_steps)
+                    if promoted or (candidate.completed and not controller.completed):
+                        config['level_pass_steps'].setdefault(f'{stage}:{level}', model.num_timesteps)
+                    if promoted:
                         # Save the validated state first so an interrupted reset can be resumed.
                         save_bundle(run,model,normalizer,config,raw.next_seed,'latest')
                         freeze_policy(run, run/'level_checkpoints'/f'stage-{stage}'/f'level-{level}')
                         if candidate.stage != stage:
                             frozen_stage = freeze_stage_policy(run, stage)
                             config['stage_start_steps'] = model.num_timesteps
-                            if args.stage_max_steps is not None:
+                            if stage_schedule:
                                 validation_start = model.num_timesteps
                                 next_eval = validation_start + min(interval, args.rollout_steps*8)
                             if stage == 1:
@@ -324,7 +435,7 @@ def main():
                         freeze_stage_policy(run, stage)
                     config['level_controller']=controller.state_dict();atomic_json(run/'config.json',config)
             save_bundle(run,model,normalizer,config,raw.next_seed,'latest')
-            if milestone and model.num_timesteps>=milestone:
+            if not stopping and milestone and model.num_timesteps>=milestone:
                 folder=run/'recordings'/f'step_{milestone:09d}';folder.mkdir(parents=True,exist_ok=True)
                 save_bundle(folder,model,normalizer,config,raw.next_seed,'checkpoint',include_buffer=False)
                 with (folder/'recording.log').open('ab',buffering=0) as log:

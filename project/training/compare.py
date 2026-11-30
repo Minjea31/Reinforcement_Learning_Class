@@ -34,10 +34,22 @@ def main():
     except BlockingIOError:p.error('This comparison is already running')
     from training.algorithm_study import parser as child_parser,validate
     from training.study_budget import restore_stage_start, stage_deadline
+    from simulation.reward_design import UNIFIED_SCHEME
     for algorithm in args.algorithms:
         proposed=child_parser().parse_args(['--algorithm',algorithm,'--run-dir',str(root/algorithm),*options])
         try:validate(proposed)
         except ValueError as error:p.error(str(error))
+    unified = proposed.reward_scheme == UNIFIED_SCHEME
+    task_mode = UNIFIED_SCHEME if unified else None
+    if unified:
+        for algorithm in args.algorithms:
+            worker_lock = root/algorithm/'.trainer.lock'
+            if worker_lock.is_file():
+                with worker_lock.open('r+') as worker:
+                    try:
+                        fcntl.flock(worker, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        p.error(f'{algorithm.upper()} is already running in {worker_lock.parent}')
     if proposed.fixed_study_normalization:
         from training.fixed_study_normalization import VERSION, prepare_fixed_stats
         calibration = Path(proposed.fixed_study_normalization).resolve()
@@ -71,7 +83,7 @@ def main():
     try:
         stages = dict.fromkeys(args.algorithms, proposed.stage)
         next_registration = 0.
-        if '--resume' in options:
+        if '--resume' in options and not unified:
             for algorithm in list(waiting):
                 path=root/algorithm/'latest/metadata.json'
                 if not path.exists():
@@ -86,14 +98,20 @@ def main():
                             root/algorithm, saved, proposed.stage, stages[algorithm])
                     except ValueError as error:
                         p.error(str(error))
-                if saved['steps']>=stage_deadline(budget) or (
+                deadline=stage_deadline(budget)
+                if (deadline is not None and saved['steps']>=deadline) or (
                         proposed.auto_stages and saved_config.get('level_controller', {}).get('completed')):
                     waiting.remove(algorithm);results[algorithm]=0
                     print(algorithm.upper()+' 이미 예산 완료 · 재실행하지 않습니다.',flush=True)
         if args.web:
-            connections=connect_study(root,study_id,args.algorithms,args.connection_dir,stages,proposed.total_steps,active=set(waiting))
-            print('웹: https://dual-reacher-best-replay.lunarknoll21.chatgpt.site/?study='+study_id,flush=True)
-        if args.local_viewer and waiting:
+            try:
+                connections=connect_study(root,study_id,args.algorithms,args.connection_dir,stages,proposed.total_steps,
+                                          active=set(waiting),task_mode=task_mode)
+            except (OSError,ValueError,RuntimeError) as error:
+                print(f'웹 연결 초기화 실패 ({type(error).__name__}) · 학습은 계속합니다.',flush=True)
+            if any('pid' in connection for connection in connections.values()):
+                print('웹: https://dual-reacher-best-replay.lunarknoll21.chatgpt.site/?study='+study_id,flush=True)
+        if args.local_viewer and waiting and connections:
             if not os.environ.get('DISPLAY'):
                 print('로컬 창은 그래픽 데스크톱에서 열 수 있습니다. 웹 영상은 계속 전송합니다.', flush=True)
             else:
@@ -106,9 +124,14 @@ def main():
             while waiting and len(running)<args.parallel and not stopping:
                 algorithm=waiting.pop(0);folder=root/algorithm
                 log=(root/f'{algorithm}.log').open('ab',buffering=0)
+                child_options=options
+                if unified and proposed.resume and (not folder.exists() or all(
+                        item.name == '.trainer.lock' for item in folder.iterdir())):
+                    # A sequential pilot may have been stopped before this model started.
+                    child_options=[option for option in options if option!='--resume']
                 command=[sys.executable,'-B','-m','training.algorithm_study','--algorithm',algorithm,'--run-dir',str(folder),
-                         '--study-id',study_id,'--web-run-name',study_id+'_'+algorithm,*options]
-                if args.web:command+=['--web','--connection-dir',str(Path(args.connection_dir).resolve()),'--stream-port',str(connections[algorithm]['port'])]
+                         '--study-id',study_id,'--web-run-name',study_id+'_'+algorithm,*child_options]
+                if algorithm in connections:command+=['--web','--connection-dir',str(Path(args.connection_dir).resolve()),'--stream-port',str(connections[algorithm]['port'])]
                 process=subprocess.Popen(command,cwd=project,env=env,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
                 log.close();running[algorithm]=process
                 print(f'{algorithm.upper()} 시작 · PID {process.pid} · {root/algorithm}',flush=True)
@@ -116,12 +139,12 @@ def main():
                 if process.poll() is not None:
                     results[algorithm]=process.returncode;del running[algorithm]
                     print(f'{algorithm.upper()} 종료 · exit {process.returncode}',flush=True)
-                    if process.returncode:
+                    if process.returncode and not (unified and process.returncode == 75):
                         # A failed algorithm must not terminate the other models.
                         folder=root/algorithm;folder.mkdir(parents=True,exist_ok=True);path=folder/'run_status.json'
                         status=json.loads(path.read_text()) if path.exists() else dict(steps=0,total_steps=proposed.total_steps)
                         status['phase']='error';path.write_text(json.dumps(status)+'\n')
-                        if args.web and (folder/'config.json').exists():
+                        if algorithm in connections and (folder/'config.json').exists():
                             from web.live_access import ensure_history_watcher
                             ensure_history_watcher(folder,args.connection_dir,process.pid)
             if stopping:
@@ -140,7 +163,7 @@ def main():
             if args.web and current_stages != stages and time.monotonic() >= next_registration:
                 try:
                     register_study(root,study_id,args.algorithms,read_credentials(args.connection_dir),
-                                   current_stages,proposed.total_steps)
+                                   current_stages,proposed.total_steps,task_mode=task_mode)
                 except (OSError,ValueError,RuntimeError):
                     next_registration = time.monotonic()+15
                 else:

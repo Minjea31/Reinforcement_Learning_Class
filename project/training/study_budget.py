@@ -4,15 +4,24 @@ import json
 
 def stage_progress(config, steps):
     start = config.get('stage_start_steps', 0)
-    limit = config.get('stage_max_steps') or config['total_steps']-start
+    limit = config.get('stage_max_steps')
+    total = config['total_steps']
+    if limit is None and total is not None:
+        limit = total-start
     return dict(stage_start_steps=start, stage_steps=steps-start, stage_total_steps=limit)
 
 
 def stage_deadline(config):
+    total = config['total_steps']
     limit = config.get('stage_max_steps')
     if limit is None:
-        return config['total_steps']
-    return min(config['total_steps'], config['stage_start_steps']+limit)
+        return total
+    end = config.get('stage_start_steps', 0)+limit
+    return end if total is None else min(total, end)
+
+
+def step_label(steps, total):
+    return f'{steps:,}' if total is None else f'{steps:,}/{total:,}'
 
 
 def restore_stage_start(run, previous, initial_stage, current_stage):
@@ -32,12 +41,12 @@ def restore_stage_start(run, previous, initial_stage, current_stage):
     return max(prior_validations)
 
 
-def learn_exact(model, steps, callback, stopping):
+def learn_exact(model, steps, callback, stopping, **learn_options):
     """Keep PPO/A2C from rounding a budget boundary up to a full rollout."""
     from stable_baselines3.common.on_policy_algorithm import OnPolicyAlgorithm
 
     if not isinstance(model, OnPolicyAlgorithm) or steps % model.n_steps == 0:
-        model.learn(total_timesteps=steps, reset_num_timesteps=False, callback=callback)
+        model.learn(total_timesteps=steps, reset_num_timesteps=False, callback=callback, **learn_options)
         return
 
     rollout_steps = model.n_steps
@@ -45,7 +54,7 @@ def learn_exact(model, steps, callback, stopping):
     if full_rollouts:
         start = model.num_timesteps
         full_steps = full_rollouts*rollout_steps
-        model.learn(total_timesteps=full_steps, reset_num_timesteps=False, callback=callback)
+        model.learn(total_timesteps=full_steps, reset_num_timesteps=False, callback=callback, **learn_options)
         if stopping() or model.num_timesteps != start+full_steps:
             return
 
@@ -58,7 +67,7 @@ def learn_exact(model, steps, callback, stopping):
     model.n_steps = tail
     model.rollout_buffer = tail_buffer
     try:
-        model.learn(total_timesteps=tail, reset_num_timesteps=False, callback=callback)
+        model.learn(total_timesteps=tail, reset_num_timesteps=False, callback=callback, **learn_options)
     finally:
         model.n_steps = rollout_steps
         model.rollout_buffer = buffer

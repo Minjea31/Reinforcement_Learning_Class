@@ -27,7 +27,7 @@ def select_scenarios(validation, seed, top_k):
     if top_k > len(validation['records']):
         raise ValueError('--top-k exceeds the number of validation scenarios')
     numbered = [dict(record,episode=index+1) for index,record in enumerate(validation['records'])]
-    return sorted(numbered,key=lambda r:(-r['episode_return'],r['seed']))[:top_k]
+    return sorted(numbered,key=lambda record:(-record['episode_return'],-record['episode']))[:top_k]
 
 
 def export_scenario(args, checkpoint, checkpoint_hash, validation, selected, rank, output,
@@ -35,31 +35,38 @@ def export_scenario(args, checkpoint, checkpoint_hash, validation, selected, ran
     output.mkdir(parents=True,exist_ok=True)
     config = checkpoint['config']
     env = make_env(checkpoint.get('env_config'),max_steps=config['max_steps'],reward_gamma=config['gamma'])
+    shelf = (checkpoint.get('env_config') or {}).get('task_mode') == 'shelf_sorting'
     obs, info = env.reset(seed=selected['seed'])
     initial_state = dict(grasped=list(info['grasped']), carried=bool(info['carried']),
                          hand_distances_m=np.linalg.norm(env.data.site_xpos[env.sites]-info['payload_position'],axis=1).tolist())
     reference=(env.data.xpos[env.payload_id].copy() if (checkpoint.get('env_config') or {}).get('task_version')==2
                and checkpoint['env_config']['stage']==2 else env.start.copy())
-    renderer = mujoco.Renderer(env.model,height=600,width=960)
+    width, height = (640, 400) if shelf else (960, 600)
+    renderer = mujoco.Renderer(env.model,height=height,width=width)
     camera = mujoco.MjvCamera()
     mujoco.mjv_defaultCamera(camera)
     camera.lookat[:] = [0,0,.78]
     camera.distance,camera.azimuth,camera.elevation = 2.45,90,-40
+    scene_option = None
+    if shelf:
+        from simulation.shelf_sorting import shelf_camera, shelf_scene_options
+        shelf_camera(env.model,camera)
+        scene_option = shelf_scene_options()
     stride = round(1/(env.dt*args.fps))
     fps = 1/(env.dt*stride)
     video = output/'replay.mp4'
     temporary = output/'replay.partial.mp4'
     command = ['ffmpeg','-v','error','-y','-f','rawvideo','-pixel_format','rgb24',
-               '-video_size','960x600','-framerate',str(fps),'-i','pipe:0','-an',
-               '-c:v','libx264','-preset','fast','-crf','23','-pix_fmt','yuv420p',
+               '-video_size',f'{width}x{height}','-framerate',str(fps),'-i','pipe:0','-an',
+               '-c:v','libx264','-preset','ultrafast' if shelf else 'fast','-crf','23','-pix_fmt','yuv420p',
                '-threads','2','-movflags','+faststart',str(temporary)]
     encoder = subprocess.Popen(command,stdin=subprocess.PIPE)
     samples = []
     initial_hands = env.data.site_xpos[env.sites].copy()
     previous_hands = initial_hands.copy()
-    hand_path = np.zeros(2)
-    late_hand_path = np.zeros(2)
-    max_hand_displacement = np.zeros(2)
+    hand_path = np.zeros(len(env.sites))
+    late_hand_path = np.zeros(len(env.sites))
+    max_hand_displacement = np.zeros(len(env.sites))
     max_object_xy_displacement = 0.
     max_object_z_displacement = 0.
     grasp_seconds = 0.
@@ -68,7 +75,7 @@ def export_scenario(args, checkpoint, checkpoint_hash, validation, selected, ran
     scene_frames={};peak_height=-float('inf')
     def frame(reward, info):
         nonlocal peak_height
-        renderer.update_scene(env.data,camera=camera)
+        renderer.update_scene(env.data,camera=camera,scene_option=scene_option)
         image=renderer.render();encoder.stdin.write(image.tobytes())
         if getattr(args,'save_scenes',False):
             if 'start' not in scene_frames:scene_frames['start']=image.copy()
@@ -119,7 +126,12 @@ def export_scenario(args, checkpoint, checkpoint_hash, validation, selected, ran
         if scene_frames:
             from PIL import Image
             for name,image in scene_frames.items():Image.fromarray(image).save(output/(name+'.png'))
-        metadata = dict(env_config=checkpoint.get('env_config'),control_mode=checkpoint.get('control_mode','absolute_targets'),title='두 팔 로봇 · 보상 상위 시나리오',rank=rank,
+        env_profile = checkpoint.get('env_config')
+        if env_profile:
+            env_profile = {key:value for key,value in env_profile.items()
+                           if key not in ('unified_catalog','shelf_catalog','mink_python')}
+        metadata = dict(env_config=env_profile,control_mode=checkpoint.get('control_mode','absolute_targets'),
+            title='한 팔 책장 · 평가 영상' if shelf else '두 팔 로봇 · 보상 상위 시나리오',rank=rank,
             run_name=getattr(args,'run_name',Path(config.get('run_dir') or 'unknown').name),motion_reference=reference.tolist(),
             generated_at=datetime.now(timezone.utc).isoformat(),checkpoint_steps=checkpoint['steps'],
             checkpoint_sha256=checkpoint_hash,algorithm=checkpoint.get('algorithm'),seed=selected['seed'],episode=selected.get('episode'),
@@ -130,14 +142,24 @@ def export_scenario(args, checkpoint, checkpoint_hash, validation, selected, ran
             success=bool(info['is_success']),effort=float(info['episode_effort']),used_arms=int(env.used_arms.sum()),
             duration_seconds=float(env.data.time),steps=env.steps,fps=fps,payload_mass=env.mass,
             total_training_steps=config['total_steps'],initial_state=initial_state,poster_time_seconds=0.,start=env.start.tolist(),goal=env.goal.tolist(),
-            obstacle_position=env.obstacle_position.tolist(),
-            obstacle_size=(2*env.model.geom_size[env.obstacle_geom]).tolist(),
             motion=dict(hand_path_m=hand_path.tolist(),hand_path_after_2s_m=late_hand_path.tolist(),
                         max_hand_displacement_m=max_hand_displacement.tolist(),
                         max_object_xy_displacement_m=max_object_xy_displacement,
                         max_object_z_displacement_m=max_object_z_displacement,
                         grasp_seconds=grasp_seconds,carried_seconds=carried_seconds),
             reward_totals=reward_totals,samples=samples)
+        if not shelf or env.has_obstacle:
+            metadata.update(obstacle_position=env.obstacle_position.tolist(),
+                            obstacle_size=(2*env.model.geom_size[env.obstacle_geom]).tolist())
+        if 'scenario' in info:
+            metadata.update(scenario=info['scenario'],start_mode=info['start_mode'],
+                            handoff_complete=info['handoff_complete'])
+        if shelf:
+            metadata.update(color=env.color,placed_color=info['placed_color'])
+            if env.has_obstacle:
+                metadata.update(obstacle_color=env.obstacle_color,obstacle_contacts=env.obstacle_total)
+            else:
+                metadata['shelf_contacts'] = env.collision_total
         temp_json = output/'replay.partial.json'
         temp_json.write_text(json.dumps(metadata,ensure_ascii=False,separators=(',',':'))+'\n')
         os.replace(temp_json,output/'replay.json')

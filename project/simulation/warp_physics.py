@@ -37,7 +37,7 @@ def motor_control(qpos:wp.array2d(dtype=float),qvel:wp.array2d(dtype=float),
         torque=180.*error[k]-16.*qvel[0,d+k]
         if flags[0]!=0:torque=torque+bias[0,d+k]
         ctrl[0,start+k]=wp.clamp(torque,-65.,65.)*float(flags[1])
-    if i<2:
+    if i<ctrl.shape[1]//7:
         index=6+7*i
         ctrl[0,index]=.0225*(1.+targets[index])
 
@@ -46,9 +46,12 @@ def motor_control(qpos:wp.array2d(dtype=float),qvel:wp.array2d(dtype=float),
 def accumulate_effort(forces:wp.array2d(dtype=float),grip:wp.array2d(dtype=float),
                       dofs:wp.array(dtype=int),timestep:float,total:wp.array(dtype=float)):
     torque=float(0.)
-    for i in range(12):torque=torque+wp.abs(forces[0,dofs[i]])
-    total[0]=total[0]+torque/12./65.*timestep
-    total[1]=total[1]+(wp.abs(grip[0,6])+wp.abs(grip[0,13]))/2./200.*timestep
+    for i in range(dofs.shape[0]):torque=torque+wp.abs(forces[0,dofs[i]])
+    grip_force=float(0.)
+    grippers=grip.shape[1]//7
+    for i in range(grippers):grip_force=grip_force+wp.abs(grip[0,6+7*i])
+    total[0]=total[0]+torque/float(dofs.shape[0])/65.*timestep
+    total[1]=total[1]+grip_force/float(grippers)/200.*timestep
 
 
 class WarpPhysics:
@@ -62,7 +65,7 @@ class WarpPhysics:
         # model. The sparse path keeps the same integrator and physical model.
         env.model.opt.jacobian=mujoco.mjtJacobian.mjJAC_SPARSE
         with wp.ScopedDevice(self.device):
-            self.targets=wp.zeros(14,dtype=float)
+            self.targets=wp.zeros(env.action_space.shape[0],dtype=float)
             self.flags=wp.zeros(2,dtype=int)
             self.qadr=wp.array([q for q,_ in env.joints],dtype=int)
             self.dadr=wp.array([d for _,d in env.joints],dtype=int)
@@ -77,7 +80,7 @@ class WarpPhysics:
         # Refresh derived quantities on device, including after restoring state.
         mjw.forward(self.model,self.data)
         for _ in range(self.env.frame_skip):
-            wp.launch(motor_control,dim=4,inputs=[self.data.qpos,self.data.qvel,self.data.qfrc_bias,
+            wp.launch(motor_control,dim=len(self.env.joints),inputs=[self.data.qpos,self.data.qvel,self.data.qfrc_bias,
                 self.targets,self.qadr,self.dadr,self.flags],outputs=[self.data.ctrl])
             mjw.step(self.model,self.data)
             wp.launch(accumulate_effort,dim=1,inputs=[self.data.qfrc_actuator,self.data.actuator_force,
@@ -86,7 +89,8 @@ class WarpPhysics:
 
     def _prepare(self):
         self.graph=None
-        self.model=mjw.put_model(self.env.model)
+        if self.model is None or not getattr(self.env,'static_physics_model',False):
+            self.model=mjw.put_model(self.env.model)
         self.data=mjw.put_data(self.env.model,self.env.data,nworld=1,nconmax=300,njmax=1500)
         # Compile before capture. Warm-up changes only scratch GPU state, which
         # is replaced with the actual host state before recording the graph.

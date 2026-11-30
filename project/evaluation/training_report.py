@@ -55,7 +55,9 @@ def collect(run,stage=None):
         for row in read_rows(directory,'episodes.csv'):
             if row['steps']<=cutoff and (stage is None or row.get('stage')==stage):episodes.append(dict(row,run_name=directory.name))
         for path in directory.glob('validation_*.json'):
-            steps=int(path.stem.split('_')[1])
+            suffix=path.stem.removeprefix('validation_')
+            if not suffix.isdecimal():continue
+            steps=int(suffix)
             if steps>cutoff:continue
             try:data=json.loads(path.read_text())
             except json.JSONDecodeError:continue  # A validation may still be writing.

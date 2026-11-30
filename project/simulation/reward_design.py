@@ -9,12 +9,16 @@ from dataclasses import dataclass
 import math
 
 
+UNIFIED_SCHEME = 'unified_transport'
+UNIFIED_MILESTONE_REWARD = 'unified_transport_milestones_v1'
+UNIFIED_ASSISTED_REWARD = 'unified_transport_milestones_v2'
 STUDY_REWARD_VERSIONS = {
     'reviewed': 'reviewed_v4',
     'grasp_progress': 'grasp_progress_v1',
     'lift_progress': 'lift_progress_v1',
+    UNIFIED_SCHEME: 'unified_transport_v1',
 }
-PREGRASP_REWARD_SCHEMES = ('grasp_progress', 'lift_progress')
+PREGRASP_REWARD_SCHEMES = ('grasp_progress', 'lift_progress', UNIFIED_SCHEME)
 LIFT_SUCCESS_CLEARANCE = .03
 
 
@@ -160,6 +164,50 @@ def _progress_components(state, stage, reward_scheme):
 
 def potential(state, stage, *, reward_scheme='reviewed'):
     return float(sum(_progress_components(state, stage, reward_scheme).values()))
+
+
+def unified_progress(state, release_ready):
+    """One bounded potential across pickup, transport and placement."""
+    grips = tuple(_unit(seconds/.1) if present else 0.
+                  for present, seconds in zip(state.grasped, state.grasp_seconds))
+    pickup = max(10.*(1.-_unit(distance/.8))
+                 + 2.*(1.-_unit(distance/.15))*alignment + preparation + 5.*grip
+                 for distance, alignment, preparation, grip in
+                 zip(state.hand_distances, state.closing_alignments, state.pregrasp_progress, grips))
+    height = (7.5*_unit(state.clearance/.015) + 4.5*_unit((state.clearance-.015)/.015)
+              + 3.*_unit((state.clearance-.03)/.03))
+    carry = 1. if state.carry_qualified else _unit(state.lift_hold_seconds/.2)
+    distance = state.goal_distance
+    progress = max(-1., min(1., 1.-distance/max(.10, state.initial_goal_distance)))
+    released = (release_ready and state.inside_goal and state.table_support
+                and state.robot_contacts == 0 and not any(state.grasped))
+    return dict(
+        approach=(1.-carry)*20./26.*pickup,
+        lift=(1.-carry)*height*max(grips)*(not state.table_support),
+        carry_ready=35.*carry,
+        transport=25.*carry*progress,
+        lowering=10.*carry*_unit(1.-distance/.10)*_unit(1.-max(0., state.clearance)/.10),
+        release=5.*carry*released,
+        placement_hold=8.*carry*_unit(state.placement_hold_seconds),
+    )
+
+
+def unified_reward(before, after, state, *, success, lost_grip, bonus, gamma, dt):
+    """Score actual physics and expose terms for the live reward display."""
+    terminated = bool(success or state.fallen)
+    previous = float(sum(before.values()))
+    following = 0. if terminated else float(sum(after.values()))
+    costs = dict(success=bonus if success else 0., fall=-25. if state.fallen else 0.,
+                 collision=-.5*dt*min(5, state.obstacle_contacts+state.arm_contacts),
+                 time=-.2*dt, premature_release=-2. if lost_grip else 0.,
+                 torque=-.30*state.torque_integral, gripper=-.025*state.gripper_integral)
+    if terminated:
+        breakdown = dict(costs, terminal_progress=-previous)
+    else:
+        breakdown = {key: after[key]-before[key] for key in after}
+        breakdown.update(costs, progress_discount=(gamma-1.)*following)
+    terms = dict(costs, shaping=gamma*following-previous)
+    return RewardResult(terms, bool(success), terminated, previous, following, breakdown)
 
 
 def compute_reward(before, after, *, stage, gamma=.999, dt=.02, effort_scale=0., reward_scheme='reviewed'):

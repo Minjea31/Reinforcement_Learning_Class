@@ -1,5 +1,6 @@
 """Authenticated local MJPEG source, reachable remotely only through the Site proxy."""
 import hmac
+import json
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 import threading
 import time
@@ -9,6 +10,7 @@ from urllib.parse import urlparse
 class FrameHub:
     def __init__(self):
         self.condition=threading.Condition();self.jpeg=None;self.sequence=0;self.readers=0;self.closed=False
+        self.scene=None
 
     def publish(self,jpeg):
         with self.condition:
@@ -16,6 +18,9 @@ class FrameHub:
 
     def close(self):
         with self.condition:self.closed=True;self.condition.notify_all()
+
+    def update_scene(self,state,steps,captured_at,capture_mode='live'):
+        with self.condition:self.scene=(state,steps,captured_at,capture_mode)
 
 
 def start_stream(port,token,hub):
@@ -27,9 +32,22 @@ def start_stream(port,token,hub):
                 self.send_response(401);self.send_header('Content-Length','0');self.end_headers();return
             path=urlparse(self.path).path
             if path=='/health':
-                import json
                 with hub.condition:body=json.dumps(dict(sequence=hub.sequence,readers=hub.readers)).encode()
                 self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+            if path=='/scene':
+                with hub.condition:scene=hub.scene
+                if scene is None:
+                    self.send_response(404);self.send_header('Content-Length','0');self.end_headers();return
+                state,steps,captured_at,capture_mode=scene
+                color=state['task'].get('color')
+                body=json.dumps(dict(physics=state['physics'].tolist(),
+                                     model={key:value.tolist() for key,value in state.get('model',{}).items()},
+                                     color=int(color) if color is not None else None,
+                                     steps=int(steps),captured_at=captured_at,
+                                     capture_mode=capture_mode)).encode()
+                self.send_response(200);self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','no-store');self.send_header('Content-Length',str(len(body)))
+                self.end_headers();self.wfile.write(body);return
             if path!='/stream':
                 self.send_response(404);self.send_header('Content-Length','0');self.end_headers();return
             self.send_response(200)

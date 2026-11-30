@@ -37,8 +37,14 @@ class StudyMonitor(BaseCallback):
     def metrics(self,info):
         env=self.raw.unwrapped;c=self.config
         breakdown=info.get('reward_breakdown',info.get('reward_terms',{}))
-        return dict(phase='training',algorithm=c['algorithm'],study_id=c['study_id'],run_name=c['web_run_name'],
-            task_version=2,physics_backend='cpu',num_envs=1,layout_mode=c['layout_mode'],payload_mass=c['payload_mass'],
+        task_metrics = {key:info[key] for key in ('scenario','start_mode','shelf_color','obstacle_color','placed_color') if key in info}
+        if 'shelf_color' in task_metrics:
+            task_metrics['shelf_version'] = env.shelf_version
+        if c.get('unified_assisted') and task_metrics.get('start_mode') in ('prelift','preplace'):
+            task_metrics.update(start_phase=task_metrics['start_mode'], start_mode='warm')
+        return dict(phase='training',frame_kind='training',validation_frame_episode=None,validation_frame_total=None,
+            algorithm=c['algorithm'],study_id=c['study_id'],run_name=c['web_run_name'],
+            task_version=2,physics_backend=c.get('physics_backend','cpu'),num_envs=1,layout_mode=c.get('task_mode',c['layout_mode']),payload_mass=c['payload_mass'],
             steps=self.num_timesteps,total_steps=c['total_steps'],
             updates=getattr(self.model,'_n_updates',0),stage=c['stage'],level=c['level'],
             fps=int((self.num_timesteps-(self.initial_steps or 0))/max(.001,time.monotonic()-self.started)),
@@ -47,7 +53,22 @@ class StudyMonitor(BaseCallback):
             reward_breakdown={key:float(value) for key,value in breakdown.items() if value},
             grasped=list(info.get('grasped',(False,False))),lifted=bool(info.get('episode_lifted',False)),success=bool(info.get('is_success',False)),
             max_torque=float(abs(info['motor_torque']).max()),max_gripper_force=float(abs(info['gripper_force']).max()),
-            **stage_progress(c,self.num_timesteps))
+            **stage_progress(c,self.num_timesteps), **task_metrics)
+
+    def evaluation_frames(self, steps):
+        next_frame = 0.
+
+        def publish(env, info, episode, total):
+            nonlocal next_frame
+            now = time.monotonic()
+            if now >= next_frame and self.live.ready():
+                next_frame = now + 1. / 12
+                metrics = dict(self.metrics(info), phase='evaluating', frame_kind='validation',
+                               validation_frame_episode=episode, validation_frame_total=total,
+                               steps=steps, **stage_progress(self.config, steps))
+                self.live.send(env.get_state(), metrics)
+
+        return publish
 
     def log(self,force=False):
         if self.num_timesteps==self.last_log and not force:return
@@ -55,14 +76,21 @@ class StudyMonitor(BaseCallback):
         def average(key,fn=lambda x:x):
             return sum(float(fn(e[key])) for e in episodes)/len(episodes) if episodes else ''
         values=self.model.logger.name_to_value
+        effort_scale = c['level']/4. if c['stage']==4 else 0.
+        if c.get('env_config', {}).get('task_mode') == 'shelf_sorting':
+            effort_scale = self.raw.unwrapped.effort_scale
         row=dict(steps=self.num_timesteps,updates=getattr(self.model,'_n_updates',0),
             fps=int((self.num_timesteps-(self.initial_steps or 0))/max(.001,time.monotonic()-self.started)),episodes=len(episodes),
             training_success_rate=average('is_success'),mean_return=average('episode_return'),mean_effort=average('episode_effort'),
             mean_used_arms=average('used_arms',lambda a:a.sum()),stage=c['stage'],level=c['level'],difficulty=c['level']/4.,
-            effort_scale=c['level']/4. if c['stage']==4 else 0.,grasp_rate=average('used_arms',lambda a:a.any()),lift_rate=average('episode_lifted'))
+            effort_scale=effort_scale,
+            grasp_rate=average('pickup_observed') if 'task_mode' in c else average('used_arms',lambda a:a.any()),
+            lift_rate=average('episode_lifted'))
         keys=dict(policy_loss='train/policy_gradient_loss',value_loss='train/value_loss',entropy='train/entropy_loss',
                   kl='train/approx_kl',actor_loss='train/actor_loss',critic_loss='train/critic_loss',temperature='train/ent_coef')
         for target,source in keys.items():
+            if target=='policy_loss' and c.get('task_mode') in ('unified_transport','shelf_curriculum','shelf_unified') and c['algorithm']=='a2c':
+                source='train/policy_loss'
             value=values.get(source)
             row[target]=float(value) if value is not None and math.isfinite(float(value)) else ''
             if target=='entropy' and row[target]!='':row[target]=-row[target]
@@ -86,7 +114,7 @@ class StudyMonitor(BaseCallback):
             current=self.raw.unwrapped.info() if self.locals['dones'][0] else info
             if self.locals['dones'][0]:current=dict(current,episode_return=0.,episode_step=0)
             self.live.send(self.raw.unwrapped.get_state(),self.metrics(current))
-        return not self.stopping()
+        return self.config.get('task_mode') in ('unified_transport','shelf_curriculum','shelf_unified') or not self.stopping()
 
     def close(self):
         if getattr(self,'model',None) is not None:self.log()

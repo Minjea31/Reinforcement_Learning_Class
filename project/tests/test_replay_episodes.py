@@ -18,6 +18,12 @@ class ReplayEpisodeTests(unittest.TestCase):
     def test_single_seed_is_not_mislabeled_as_an_evaluation_episode(self):
         self.assertIsNone(select_scenarios(None,123,1)[0].get('episode'))
 
+    def test_equal_returns_prefer_the_most_recent_evaluation_episode(self):
+        records=[dict(seed=100,episode_return=4),dict(seed=91,episode_return=5),
+                 dict(seed=103,episode_return=4),dict(seed=90,episode_return=4)]
+        selected=select_scenarios(dict(records=records),None,3)
+        self.assertEqual([record['episode'] for record in selected],[2,4,3])
+
     def test_cached_rankings_and_video_metadata_recover_original_episode(self):
         with tempfile.TemporaryDirectory() as directory:
             run=Path(directory);folder=run/'cached';assets=folder/'assets';assets.mkdir(parents=True)

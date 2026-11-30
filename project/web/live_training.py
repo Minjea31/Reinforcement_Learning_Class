@@ -6,7 +6,7 @@ import queue
 import time
 
 
-def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None):
+def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None,scene='dual'):
     os.environ.setdefault('LP_NUM_THREADS','2')
     import base64,io,json,signal,threading
     from urllib import request,error
@@ -18,12 +18,21 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None):
     class NoRedirect(request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
     client=request.build_opener(NoRedirect())
-    env=DualReacherEnv();renderer=mujoco.Renderer(env.model,height=500,width=800)
     camera=mujoco.MjvCamera();mujoco.mjv_defaultCamera(camera)
-    camera.lookat[:]=[0,0,.78];camera.distance,camera.azimuth,camera.elevation=2.45,90,-40
+    scene_option=None
+    run_path=Path(run_dir)
+    if scene=='shelf':
+        from simulation.shelf_sorting import ShelfSortingEnv, shelf_camera, shelf_scene_options
+        config=json.loads((run_path/'config.json').read_text())['env_config']
+        env=ShelfSortingEnv(shelf_version=config.get('shelf_version',1))
+        shelf_camera(env.model,camera)
+        scene_option=shelf_scene_options()
+    else:
+        env=DualReacherEnv()
+        camera.lookat[:]=[0,0,.78];camera.distance,camera.azimuth,camera.elevation=2.45,90,-40
+    renderer=mujoco.Renderer(env.model,height=500,width=800)
     metrics={};guard=threading.Lock();stop=threading.Event();hub=FrameHub();state=None
     server=start_stream(stream_port,stream_token,hub) if stream_port else None
-    run_path=Path(run_dir)
     def local_json(name,data):
         temporary=run_path/(name+'.tmp');temporary.write_text(json.dumps(data,ensure_ascii=False)+'\n');os.replace(temporary,run_path/name)
     def upload():
@@ -34,10 +43,13 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None):
                 if stop.wait(.1):break
                 continue
             with guard:current=metrics.copy()
-            sequence+=1;payload=dict(current,sequence=sequence,sent_at=time.time(),stream_enabled=bool(server),image=base64.b64encode(jpeg).decode('ascii'))
+            archive=current.get('capture_mode')=='checkpoint'
+            sequence+=1;payload=dict(current,sequence=sequence,sent_at=time.time(),
+                                     stream_enabled=bool(server) and not archive and current.get('stream_enabled',True),
+                                     image=base64.b64encode(jpeg).decode('ascii'))
             temporary=run_path/'live_frame.tmp';temporary.write_bytes(jpeg);os.replace(temporary,run_path/'live_frame.jpg')
             local_json('live_status.json',{k:v for k,v in payload.items() if k!='image'})
-            delay=1.
+            delay=4. if archive else 1.
             try:
                 req=request.Request(origin+'/api/live',data=json.dumps(payload,separators=(',',':')).encode(),method='POST',headers={'Content-Type':'application/json','OAI-Sites-Authorization':'Bearer '+token})
                 with client.open(req,timeout=4) as response:
@@ -64,10 +76,11 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None):
                     with guard:metrics.update(item['metrics'])
                     if item.get('state') is not None:
                         state=item['state'];captured_at=item['captured_at'];frame_steps=item['metrics']['steps']
+                        if server:hub.update_scene(state,frame_steps,captured_at,item['metrics'].get('capture_mode','live'))
             except queue.Empty:pass
             now=time.monotonic()
             if state is not None and now>=next_render:
-                env.set_state(state);renderer.update_scene(env.data,camera=camera)
+                env.set_state(state);renderer.update_scene(env.data,camera=camera,scene_option=scene_option)
                 output=io.BytesIO();Image.fromarray(renderer.render()).save(output,format='JPEG',quality=72)
                 with guard:metrics.update(frame_at=captured_at,frame_steps=frame_steps)
                 hub.publish(output.getvalue());state=None
@@ -80,7 +93,7 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None):
 
 
 class LiveTrainingFeed:
-    def __init__(self,origin,token,run_dir,stream_port=0,stream_token=None):
+    def __init__(self,origin,token,run_dir,stream_port=0,stream_token=None,*,scene='dual'):
         self.process=None;self.messages=None;self.last=0.;self.interval=1/30 if stream_port else .5
         if origin:
             from urllib.parse import urlparse
@@ -88,7 +101,7 @@ class LiveTrainingFeed:
             if parsed.scheme!='https' and parsed.hostname not in ('localhost','127.0.0.1'):raise ValueError('Live Site must use HTTPS')
             if stream_port and not stream_token:raise ValueError('Stream credentials are required')
             context=mp.get_context('spawn');self.messages=context.Queue(maxsize=4)
-            self.process=context.Process(target=_publisher,args=(self.messages,origin.rstrip('/'),token,str(run_dir),stream_port,stream_token),daemon=True)
+            self.process=context.Process(target=_publisher,args=(self.messages,origin.rstrip('/'),token,str(run_dir),stream_port,stream_token,scene),daemon=True)
             previous=os.environ.get('MUJOCO_GL');os.environ['MUJOCO_GL']='egl'
             try:self.process.start()
             finally:
@@ -101,8 +114,10 @@ class LiveTrainingFeed:
         except queue.Full:
             try:self.messages.get_nowait();self.messages.put_nowait(item)
             except (queue.Empty,queue.Full):pass
-    def send(self,state,metrics):
-        if self.ready():self.last=time.monotonic();self._put(dict(state=state,metrics=metrics,captured_at=time.time()))
+    def send(self,state,metrics,*,captured_at=None):
+        if self.ready():
+            self.last=time.monotonic()
+            self._put(dict(state=state,metrics=metrics,captured_at=time.time() if captured_at is None else captured_at))
     def status(self,metrics):self._put(dict(metrics=metrics))
     def close(self):
         if self.process is not None:

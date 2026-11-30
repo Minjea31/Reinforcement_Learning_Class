@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import mujoco
 from simulation.dual_reacher import DualReacherEnv
-from simulation.reward_design import STUDY_REWARD_VERSIONS
+from simulation.reward_design import STUDY_REWARD_VERSIONS, UNIFIED_SCHEME
 
 STAGE_NAMES = {1:'grasp_and_lift',2:'pick_and_place',3:'random_scenarios',4:'minimum_effort'}
 LEVELS = (0., .25, .5, .75, 1.)
@@ -197,7 +197,32 @@ def make_env(env_config=None, **kwargs):
     config=dict(env_config) if env_config is not None else None
     backend=config.pop('physics_backend','cpu') if config is not None else kwargs.pop('physics_backend','cpu')
     if backend not in ('cpu','warp'):raise ValueError('Unsupported physics backend')
-    if config is not None and config.get('reward_scheme') in STUDY_REWARD_VERSIONS:
+    if config is not None and config.get('task_mode') == 'shelf_sorting':
+        config.pop('task_mode')
+        if config.pop('tactile', False):
+            from simulation.shelf_tactile import STAGE2_CLEAR_INSERTION, STAGE2_ENVIRONMENTS, ShelfTactileEnv
+            cartesian = config.pop('cartesian_controller', False)
+            variants = [env for flag, env in STAGE2_ENVIRONMENTS.items() if config.pop(flag, False)]
+            if config.pop(STAGE2_CLEAR_INSERTION, False):
+                from simulation.shelf_clear_insertion import ShelfStage2ClearInsertionEnv
+                variants.append(ShelfStage2ClearInsertionEnv)
+            if variants and (cartesian or config.get('centered_pickup') or len(variants) != 1
+                             or config.get('stage') != 2):
+                raise ValueError('Select one tactile shelf reward experiment at stage 2')
+            if cartesian:
+                if config.pop('grasp_strength', False):
+                    from simulation.shelf_grasp_strength import ShelfGraspStrengthEnv
+                    return ShelfGraspStrengthEnv(**config, **kwargs, physics_backend=backend)
+                from simulation.shelf_cartesian import ShelfCartesianEnv
+                return ShelfCartesianEnv(**config, **kwargs, physics_backend=backend)
+            env_type = variants[0] if variants else ShelfTactileEnv
+            return env_type(**config, **kwargs, physics_backend=backend)
+        from simulation.shelf_sorting import ShelfSortingEnv
+        return ShelfSortingEnv(**config, **kwargs, physics_backend=backend)
+    if config is not None and config.get('reward_scheme') == UNIFIED_SCHEME:
+        from simulation.unified_transport import UnifiedTransportEnv
+        env=UnifiedTransportEnv(**config,**kwargs)
+    elif config is not None and config.get('reward_scheme') in STUDY_REWARD_VERSIONS:
         from simulation.study_curriculum import StudyCurriculumEnv
         env=StudyCurriculumEnv(**config,**kwargs)
     elif config is not None and config.get('task_version',1)==2:

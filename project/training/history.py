@@ -9,17 +9,81 @@ import platform
 import shutil
 import subprocess
 import sys
+import time
 
 from training.study_budget import stage_progress
 
 EPISODE_FIELDS=['episode','env_id','steps','stage','level','reward','success','grasped','lifted',
                 'used_arms','effort','collisions','goal_distance','episode_steps','termination','time_utc']
+TRANSPORT_FIELDS=('scenario','initial_side','start_mode','pickup_progress','max_gripped_clearance',
+                  'first_lift_break','first_placement_break','handoff_complete','episode_torque','episode_gripper')
+SHELF_FIELDS=('shelf_color','placed_color','episode_torque','insertion_progress')
+LEGACY_SHELF_FIELDS=('shelf_color','obstacle_color','placed_color','obstacle_total','episode_torque','insertion_progress')
 
 
 def atomic_json(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     temporary=path.with_suffix('.tmp');temporary.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
     os.replace(temporary,path)
+
+
+def reconcile_unified_history(run, checkpoint_steps):
+    """Drop progress after the last committed checkpoint on crash recovery."""
+    for filename in ('episodes.csv','metrics.csv'):
+        path = run/filename
+        if not path.is_file():
+            continue
+        with path.open(newline='') as source:
+            reader = csv.DictReader(source)
+            fields = reader.fieldnames
+            rows = list(reader)
+        if not fields:
+            continue
+        retained = [row for row in rows if (row.get('steps') or '').isdigit()
+                    and int(row['steps']) <= checkpoint_steps]
+        if len(retained)!=len(rows):
+            temporary = path.with_suffix('.partial')
+            with temporary.open('w', newline='') as stream:
+                writer=csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(retained)
+            os.replace(temporary, path)
+    events = run/'training_events.jsonl'
+    if events.is_file():
+        retained = []
+        lines = events.read_text().splitlines(keepends=True)
+        for line in lines:
+            try:
+                if int(json.loads(line)['steps']) <= checkpoint_steps:
+                    retained.append(line.rstrip()+'\n')
+            except (ValueError, TypeError, KeyError):
+                continue
+        if retained != lines:
+            temporary = events.with_suffix('.partial')
+            temporary.write_text(''.join(retained))
+            os.replace(temporary, events)
+    # Keep artifacts from a discarded checkpoint out of the comparison and
+    # its graphs, while leaving them available for diagnosis.
+    later = [file for file in run.glob('validation_*.json')
+             if file.stem.removeprefix('validation_').isdigit()
+             and int(file.stem.removeprefix('validation_')) > checkpoint_steps]
+    for name in ('comparison_status.json', 'best_validation.json', 'best/metadata.json'):
+        file = run/name
+        if file.is_file():
+            try:
+                stale = int(json.loads(file.read_bytes())['steps']) > checkpoint_steps
+            except (ValueError, TypeError, KeyError):
+                stale = True
+            if stale:
+                later.append(run/'comparison_status.json' if name == 'comparison_status.json' else run/'best')
+                if name != 'comparison_status.json':
+                    later.append(run/'best_validation.json')
+    if later:
+        recovered = run/f'rolled_back-{time.time_ns()}'
+        recovered.mkdir()
+        for file in set(later):
+            if file.exists():
+                os.replace(file, recovered/file.name)
 
 
 def report_process(run_dir):
@@ -58,7 +122,20 @@ class TrainingHistory:
         if path.exists():
             with path.open() as stream:
                 for row in csv.DictReader(stream):self.episode_count=max(self.episode_count,int(row['episode']))
-        self.stream=path.open('a',newline='');self.writer=csv.DictWriter(self.stream,fieldnames=EPISODE_FIELDS)
+        self.transport = config.get('task_mode') == 'unified_transport'
+        env_config = config.get('env_config', {})
+        self.shelf = env_config.get('task_mode') == 'shelf_sorting'
+        self.shelf_fields = ()
+        if self.shelf:
+            self.shelf_fields = LEGACY_SHELF_FIELDS if env_config.get('shelf_version', 1) == 1 else SHELF_FIELDS
+        self.transport_fields = TRANSPORT_FIELDS if self.transport else ()
+        if self.transport and config.get('unified_near_pickup'):
+            self.transport_fields += ('cold_setup',)
+        if self.transport and config.get('unified_assisted'):
+            self.transport_fields += ('training_seed', 'layout_seed', 'handoff_at_start',
+                                      'episode_goal_reached', 'episode_released_in_goal', 'episode_placed')
+        fields = [*EPISODE_FIELDS, *self.transport_fields, *self.shelf_fields]
+        self.stream=path.open('a',newline='');self.writer=csv.DictWriter(self.stream,fieldnames=fields)
         if self.stream.tell()==0:self.writer.writeheader();self.stream.flush()
         metadata_path=self.run/'artifacts/run_metadata.json'
         if not metadata_path.exists():
@@ -68,11 +145,13 @@ class TrainingHistory:
                 parent_cutoff_steps=steps if parent and parent!=self.run else None,
                 python=platform.python_version(),versions=dict(torch=torch.__version__,mujoco=mujoco.__version__,numpy=numpy.__version__,gymnasium=gymnasium.__version__),
                 observation_dim=config.get('observation_dim',105 if config.get('curriculum') else 89),
-                action_dim=14,payload_kg=config.get('payload_mass',1.),config=config.copy())
+                action_dim=config.get('action_dim',14),payload_kg=config.get('payload_mass',1.),config=config.copy())
             atomic_json(metadata_path,metadata)
             root=Path(__file__).resolve().parents[1];manifest=[]
             files=[*root.glob('simulation/*.py'),*root.glob('training/*.py'),*root.glob('evaluation/*.py'),*root.glob('web/*.py'),
                    root/'models/dual_reacher.xml',root/'reward.md',root/'additional_study.md',root/'environment.yml',root/'requirements.txt']
+            if self.shelf:
+                files.append(root/'models/single_arm_shelf.xml')
             for source in files:
                 if not source.is_file():continue
                 relative=source.relative_to(root);target=self.run/'artifacts/source'/relative
@@ -87,14 +166,40 @@ class TrainingHistory:
             updated_at=datetime.now(timezone.utc).isoformat(),pid=os.getpid(),
             **stage_progress(self.config,steps)))
 
+    def evaluation_progress(self, steps):
+        """Report the active validation episode to the web publisher."""
+        path = self.run/'validation_progress.json'
+        pid = os.getpid()
+
+        def report(episode, total):
+            try:
+                atomic_json(path, dict(pid=pid, steps=steps, episode=episode, total_episodes=total))
+            except OSError:
+                # Progress telemetry should never prevent evaluation from completing.
+                pass
+
+        return report
+
     def episode(self,info,steps,env_id,stage,level,terminated):
         self.episode_count+=1
+        transport = {key:info[key] for key in self.transport_fields}
+        if self.transport:
+            transport['handoff_complete'] = int(transport['handoff_complete'])
+        for flag in ('handoff_at_start', 'episode_goal_reached', 'episode_released_in_goal', 'episode_placed'):
+            if flag in transport:
+                transport[flag] = int(transport[flag])
+        transport.update({key:info[key] for key in self.shelf_fields})
+        termination = ('success' if info['is_success'] else 'fall' if info.get('fallen') else
+                       'wrong_color' if info.get('wrong_color') else
+                       'table_drop_timeout' if info.get('table_drop_timeout') else
+                       'terminated' if terminated else 'timeout')
         self.writer.writerow(dict(episode=self.episode_count,env_id=env_id,steps=steps,stage=stage,level=level,
-            reward=info['episode_return'],success=int(info['is_success']),grasped=int(info['used_arms'].any()),
+            reward=info['episode_return'],success=int(info['is_success']),
+            grasped=int(info['pickup_observed'] if self.transport else info['used_arms'].any()),
             lifted=int(info['episode_lifted']),used_arms=int(info['used_arms'].sum()),effort=info['episode_effort'],
             collisions=info.get('collision_total',0),goal_distance=info['goal_distance'],
-            episode_steps=info.get('episode_step',0),termination='success' if info['is_success'] else 'fall' if info.get('fallen') else 'terminated' if terminated else 'timeout',
-            time_utc=datetime.now(timezone.utc).isoformat()))
+            episode_steps=info.get('episode_step',0),termination=termination,
+            time_utc=datetime.now(timezone.utc).isoformat(), **transport))
         self.stream.flush()
 
     def update(self,row):

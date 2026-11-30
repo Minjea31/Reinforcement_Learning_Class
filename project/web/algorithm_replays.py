@@ -10,6 +10,7 @@ import time
 os.environ.setdefault('LP_NUM_THREADS','2')
 
 from evaluation.export_algorithm_replay import bundle_digest,export
+from evaluation.export_replay import select_scenarios
 from web.mission_replays import publish
 from training.history import atomic_json
 
@@ -24,8 +25,22 @@ def prepare(run, source=None):
         if bundle_digest(temporary)!=digest:shutil.rmtree(temporary);raise RuntimeError('Best policy changed during snapshot')
         os.replace(temporary,frozen)
     assets=folder/'assets'
-    if (assets/'replays.json').exists():return assets,json.loads((assets/'replays.json').read_text())
-    return export(frozen,assets,top_k=10,episodes=50)
+    manifest_path=assets/'replays.json'
+    evaluation_path=assets/'evaluation.json'
+    if manifest_path.is_file() and evaluation_path.is_file():
+        manifest=json.loads(manifest_path.read_text())
+        evaluation=json.loads(evaluation_path.read_text())
+        ranked=select_scenarios(evaluation,None,len(manifest['entries']))
+        if [entry['seed'] for entry in manifest['entries']]==[record['seed'] for record in ranked]:
+            return assets,manifest
+    validation = None
+    if metadata['config'].get('task_mode') in ('unified_transport','shelf_curriculum','shelf_unified'):
+        source_validation = run/f"validation_{metadata['steps']}.json"
+        if source_validation.is_file():
+            validation = json.loads(source_validation.read_text())
+            if 'warm_evaluation' in validation:
+                validation = {key:value for key,value in validation.items() if key!='warm_evaluation'}
+    return export(frozen,assets,top_k=10,episodes=50,validated=validation)
 
 
 def mission_sources(run):
@@ -49,6 +64,7 @@ def main():
     try:os.nice(10)
     except OSError:pass
     run=Path(args.run_dir);state_path=run/'mission_replays/published.json';state=json.loads(state_path.read_text()) if state_path.exists() else {}
+    (run/'replay_feed.pid').write_text(str(os.getpid())+'\n')
     published = state.get('levels', {})
     legacy = state.get('stages', {})
     stopped=False

@@ -8,6 +8,14 @@ from training.study_budget import learn_exact, stage_deadline, stage_progress
 
 
 class StageBudgetTests(unittest.TestCase):
+    def test_open_ended_budget_preserves_elapsed_stage_steps(self):
+        config = dict(total_steps=None, stage_max_steps=None, stage_start_steps=2_000_000)
+        self.assertIsNone(stage_deadline(config))
+        self.assertEqual(stage_progress(config, 15_000_000),
+                         dict(stage_start_steps=2_000_000, stage_steps=13_000_000, stage_total_steps=None))
+        config['stage_max_steps'] = 12_000_000
+        self.assertEqual(stage_deadline(config), 14_000_000)
+
     def test_next_stage_gets_a_fresh_budget(self):
         config = dict(total_steps=40_000_000, stage_max_steps=10_000_000, stage_start_steps=0)
         self.assertEqual(stage_deadline(config), 10_000_000)

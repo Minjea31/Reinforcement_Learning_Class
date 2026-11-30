@@ -3,6 +3,7 @@ import argparse
 import fcntl
 import io
 import json
+import os
 import queue
 import signal
 import threading
@@ -47,9 +48,17 @@ def jpeg_frames(stream):
 def trainer_alive(run):
     pid=read_json(run/'run_status.json').get('pid')
     if not pid:return False
-    try:command=Path(f'/proc/{int(pid)}/cmdline').read_bytes()
-    except OSError:return False
-    return b'training.algorithm_study' in command and str(run).encode() in command
+    try:command=Path(f'/proc/{int(pid)}/cmdline').read_bytes().split(b'\0')
+    except (OSError,ValueError):return False
+    if b'training.demonstration_study' in command:
+        try:
+            index=command.index(b'--worker')
+            root=command[command.index(b'--run-root')+1]
+            return Path(os.fsdecode(root),os.fsdecode(command[index+1]),os.fsdecode(command[index+2]))==run
+        except (ValueError,IndexError):
+            return False
+    return (os.fsencode(run) in command
+            and any(module in command for module in (b'training.algorithm_study',b'training.shelf_worker')))
 
 
 def label_image(text,width,font,color='#b8c8d8'):
@@ -62,10 +71,15 @@ def label_image(text,width,font,color='#b8c8d8'):
     return image
 
 
+def stream_port(run):
+    return (read_json(run/'dashboard_stream.json').get('stream_port')
+            or read_json(run/'config.json').get('stream_port'))
+
+
 def receive(run,connection_dir,frames,stopped,stats):
     while not stopped.is_set() and trainer_alive(run):
         try:
-            config=read_json(run/'config.json');port=int(config['stream_port'])
+            port=int(stream_port(run) or 0)
             if not 1<=port<=65535:raise ValueError('Invalid local video port')
             token=read_credentials(connection_dir)['stream_token']
             req=request.Request(f'http://127.0.0.1:{port}/stream',headers={'Authorization':'Bearer '+token})
@@ -87,11 +101,16 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--run-dir',default='runs/studies/three_models_1kg_v3')
     parser.add_argument('--connection-dir',default='runtime/web_connection')
-    parser.add_argument('--wait',type=float,default=0.,help='Seconds to wait for the three trainers to start')
+    parser.add_argument('--wait',type=float,default=0.,help='Seconds to wait for the trainers to start')
+    parser.add_argument('--algorithms',nargs='+',choices=('ppo','a2c','sac'),default=('ppo','a2c','sac'))
+    parser.add_argument('--row',type=int,default=0)
+    parser.add_argument('--rows',type=int,default=1)
     args=parser.parse_args();run=Path(args.run_dir).resolve()
+    if not 0<=args.row<args.rows or len(args.algorithms)!=len(set(args.algorithms)):
+        parser.error('Specify a valid window row and distinct algorithms')
     project=Path(__file__).resolve().parents[1]
     runtime=project/'runtime'
-    algorithms=('ppo','a2c','sac')
+    algorithms=args.algorithms
     original=run==project/'runs/studies/three_models_1kg_v3'
     if not original:
         runtime=runtime/'viewers'/study_identity(run)
@@ -111,6 +130,15 @@ def main():
     regular=ImageFont.truetype(str(fonts/'NanumGothic.ttf'),15)
     bold=ImageFont.truetype(str(fonts/'NanumGothicBold.ttf'),21)
     width=min(600,max(320,(root.winfo_screenwidth()-120)//3));height=round(width*500/800)+106
+    if args.rows>1:
+        width=min(width,max(288,int(((root.winfo_screenheight()-105)/args.rows-126)*800/500)))
+        height=round(width*500/800)+106
+    titles={'ppo_a2c_shelf_curriculum':'책장 단계별','ppo_a2c_shelf_unified':'책장 통합',
+            'ppo_a2c_unified_milestones':'양팔 통합'}
+    title=titles.get(run.name)
+    study=read_json(run/'study.json')
+    if title and study.get('shelf_version')==2:
+        title+=' · 접촉력 센서' if study.get('tactile') else ' · 장애물 없음'
     def set_label(widget,text,font=regular,color='#b8c8d8'):
         if getattr(widget,'rendered_text',None)==text:return
         photo=ImageTk.PhotoImage(label_image(text,width-12,font,color))
@@ -123,11 +151,11 @@ def main():
         folder=run/name
         if not trainer_alive(folder):continue
         window=tk.Toplevel(root)
-        window.title(f'{name.upper()} · {run.name}')
-        top=80 if original else 120
+        window.title(f'{name.upper()} · {title or run.name}')
+        top=55+args.row*(height+38) if args.rows>1 else 80 if original else 120
         window.geometry(f'{width}x{height}+{70+index*(width+20)}+{top}');window.configure(bg='#0c1016')
         heading=tk.Label(window,bg='#0c1016');heading.pack(pady=(6,0))
-        set_label(heading,name.upper()+' · 실제 학습 영상',bold,'#7fdbbd')
+        set_label(heading,name.upper()+' · '+(title or '실제 학습 영상'),bold,'#7fdbbd')
         caption=tk.Label(window,bg='#0c1016');caption.pack();set_label(caption,'영상 연결 중')
         episode_label=tk.Label(window,bg='#0c1016');episode_label.pack()
         picture=tk.Label(window,bg='#0c1016');picture.pack(expand=True,fill='both',padx=6,pady=6)

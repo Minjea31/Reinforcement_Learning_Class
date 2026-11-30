@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +14,24 @@ from evaluation.training_report import collect,generate,generate_all
 
 
 class HistoryTests(unittest.TestCase):
+    def test_validation_count_and_episode_progress_survive_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            atomic_json(run/'config.json',dict(total_steps=None,eval_episodes=18))
+            atomic_json(run/'validation_10.json',{})
+            status = dict(phase='evaluating',steps=20,pid=123,updated_at='1970-01-01T00:00:01+00:00')
+            atomic_json(run/'run_status.json',status)
+            marker = run/'validation_progress.json'
+            atomic_json(marker,dict(pid=123,steps=20,episode=4,total_episodes=18))
+            os.utime(marker,(0,0))
+            feed = HistoryFeed(run)
+            legacy = dict(active=True,completed=1,round=2,total_episodes=18)
+            self.assertEqual(feed.snapshot()['validation_progress'],legacy)
+            atomic_json(marker,dict(pid=123,steps=20,episode=6,total_episodes=18))
+            self.assertEqual(feed.snapshot()['validation_progress'],dict(legacy,episode=6))
+            atomic_json(run/'validation_20.json',{})
+            self.assertEqual(feed.snapshot()['validation_progress'],dict(active=False,completed=2))
+
     def test_live_report_scheduler_throttles_and_finishes_after_live_job(self):
         with tempfile.TemporaryDirectory() as directory:
             run=Path(directory);atomic_json(run/'config.json',dict(report=True))
@@ -73,6 +92,51 @@ class HistoryTests(unittest.TestCase):
             with path.open('a') as stream:stream.write('.5\n')
             self.assertEqual(tail.read(path)[-1],dict(steps='2',mean_return='3.5'))
             path.write_text('steps,mean_return\n');self.assertEqual(tail.read(path),[])
+
+    def test_assisted_episode_history_uses_the_site_start_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run=Path(directory)
+            atomic_json(run/'config.json',dict(total_steps=100,stage=3,level=0,
+                task_mode='unified_transport',unified_assisted=True))
+            (run/'episodes.csv').write_text(
+                'episode,stage,level,steps,episode_steps,scenario,start_mode\n'
+                '1,3,0,20,20,solo,prelift\n'
+                '2,3,0,40,20,handoff,preplace\n'
+                '3,3,0,60,20,obstacle,cold\n')
+            feed=HistoryFeed(run).snapshot()
+            self.assertEqual([row['start_mode'] for row in feed['episodes']],['warm','warm','cold'])
+            self.assertIn('prelift',(run/'episodes.csv').read_text())
+
+    def test_difficulty_counts_include_episodes_older_than_the_web_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run=Path(directory)
+            config=dict(total_steps=4000,stage=1,level=1,auto_levels=True,
+                        level_controller=dict(stage=1,level=1,level_start_steps=2504))
+            atomic_json(run/'config.json',config)
+            atomic_json(run/'run_status.json',dict(steps=2504,stage=1,level=0,phase='evaluating'))
+            path=run/'episodes.csv'
+            lines='episode,stage,level,steps,episode_steps\n'
+            lines+=''.join(f'{i},1,0,{i*10},10\n' for i in range(1,251))
+            path.write_text(lines)
+            feed=HistoryFeed(run)
+            first=feed.snapshot()
+            self.assertEqual(len(first['episodes']),200)
+            self.assertEqual(first['episode_progress'],dict(stage=1,level=1,level_episodes=0,
+                total_episodes=250,passed_levels=[dict(stage=1,level=0,episodes=250,total_episodes=250,steps=2504)]))
+
+            with path.open('a') as stream:
+                stream.write('251,1,1,2514,10\n252,1,1,2524,10\n')
+            current=feed.snapshot()['episode_progress']
+            self.assertEqual((current['level_episodes'],current['total_episodes']),(2,252))
+            atomic_json(run/'validation_2504.json',dict(env_config=dict(stage=1,difficulty=0),success_rate=.88))
+            config.update(level=2,level_controller=dict(stage=1,level=2,level_start_steps=2526))
+            atomic_json(run/'config.json',config)
+            atomic_json(run/'run_status.json',dict(steps=2526))
+            advanced=HistoryFeed(run).snapshot()['episode_progress']
+            self.assertEqual(advanced['level_episodes'],0)
+            self.assertEqual(advanced['passed_levels'],[
+                dict(stage=1,level=0,episodes=250,total_episodes=250,steps=2504),
+                dict(stage=1,level=1,episodes=2,total_episodes=252,steps=2526)])
 
     def test_report_limits_parent_branch_and_stage_and_exports_images(self):
         with tempfile.TemporaryDirectory() as directory:

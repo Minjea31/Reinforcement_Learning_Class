@@ -1,0 +1,115 @@
+<mujoco model="Single spherical-joint arm and upright 3x3 shelf">
+  <compiler angle="degree" autolimits="true" />
+  <option timestep="0.002" integrator="implicitfast" gravity="0 0 -9.81" cone="elliptic" iterations="80" />
+  <size njmax="1500" nconmax="300" />
+  <visual>
+    <global offwidth="1440" offheight="1000" />
+    <headlight ambient="0.3 0.3 0.3" diffuse="0.65 0.65 0.65" specular="0.2 0.2 0.2" />
+    <rgba haze="0.09 0.11 0.15 1" />
+    <quality shadowsize="2048" />
+  </visual>
+  <default>
+    <joint damping="1.5" armature="0.015" />
+    <geom friction="1.5 0.01 0.001" condim="4" solref="0.01 1" solimp="0.95 0.99 0.001" />
+    <motor ctrllimited="true" ctrlrange="-65 65" />
+    <default class="finger">
+      <joint type="slide" range="0 0.045" damping="2" armature="0.002" />
+      <geom type="box" size="0.023 0.012 0.022" mass="0.045" friction="2.5 0.02 0.002" rgba="0.18 0.21 0.27 1" />
+    </default>
+  </default>
+  <asset>
+    <texture name="floor_tex" type="2d" builtin="checker" rgb1="0.12 0.14 0.18" rgb2="0.16 0.18 0.22" width="512" height="512" />
+    <material name="floor_mat" texture="floor_tex" texrepeat="3 3" reflectance="0.12" />
+    <material name="table_mat" rgba="0.3 0.34 0.4 1" reflectance="0.1" />
+  </asset>
+  <worldbody>
+    <light pos="0 -0.3 2.8" dir="0 0 -1" directional="true" />
+    <light pos="1 1 2" dir="-0.5 -0.5 -1" diffuse="0.45 0.45 0.45" />
+    <geom name="floor" type="plane" size="3 3 0.1" material="floor_mat" />
+    <geom name="table" type="box" pos="0 0 0.56" size="1.0 0.68 0.04" material="table_mat" friction="0.55 0.01 0.001" />
+    <body name="obstacle_body" mocap="true" pos=".14 -.04 .634">
+      <geom name="obstacle" type="box" size=".042 .030 .034" rgba="0.88 0.27 0.22 1" />
+    </body>
+    <body name="left_base" pos="0 -.35 .60" quat="0.7071067812 0 0 0.7071067812">
+      <geom name="left_pedestal" type="cylinder" pos="0 0 .237" size=".075 .237" rgba="0.15 0.37 0.64 1" />
+      <body name="left_upper" pos="0 0 .50">
+        <joint name="left_shoulder" type="ball" limited="true" range="0 165" />
+        <geom name="left_shoulder_shell" type="sphere" size="0.046" mass="0.12" rgba="0.55 0.73 0.94 1" />
+        <geom name="left_upper_link" type="capsule" fromto="0 0 0 0.43 0 0" size="0.025" mass="0.55" rgba="0.19 0.48 0.85 1" />
+        <body name="left_lower" pos="0.43 0 0">
+          <joint name="left_elbow" type="ball" limited="true" range="0 165" />
+          <geom name="left_elbow_shell" type="sphere" size="0.038" mass="0.1" rgba="0.55 0.73 0.94 1" />
+          <geom name="left_lower_link" type="capsule" fromto="0 0 0 0.33 0 0" size="0.021" mass="0.35" rgba="0.23 0.55 0.91 1" />
+          <body name="left_palm" pos="0.36 0 0">
+            <geom name="left_palm_geom" type="box" size="0.04 0.065 0.016" mass="0.12" rgba="0.2 0.24 0.31 1" />
+            <site name="left_grasp" pos="0 0 -0.085" size="0.006" rgba="0.65 0.83 1 0.75" />
+            <body name="left_finger_a" pos="0 0.020 -0.080" childclass="finger">
+              <joint name="left_finger_a_joint" axis="0 1 0" />
+              <geom name="left_pad_a" />
+              <geom name="left_finger_stem_a" size="0.012 0.009 0.03" pos="0 0 0.045" mass="0.02" />
+            </body>
+            <body name="left_finger_b" pos="0 -0.020 -0.080" childclass="finger">
+              <joint name="left_finger_b_joint" axis="0 -1 0" />
+              <geom name="left_pad_b" />
+              <geom name="left_finger_stem_b" size="0.012 0.009 0.03" pos="0 0 0.045" mass="0.02" />
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="payload" pos=".18 -.195 .627">
+      <freejoint name="payload_free" />
+      <geom name="payload_geom" type="box" size=".035 .052 .025" mass="1" rgba="0.92 0.76 0.25 1" friction="2 0.015 0.001" />
+    </body>
+    <geom name="shelf_board_0" type="box" pos="0 .21 0.606" size=".336 .11 .006" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_board_1" type="box" pos="0 .21 0.846" size=".336 .11 .006" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_board_2" type="box" pos="0 .21 1.086" size=".336 .11 .006" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_board_3" type="box" pos="0 .21 1.326" size=".336 .11 .006" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_wall_0" type="box" pos="-0.33 .21 .966" size=".006 .11 .366" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_wall_1" type="box" pos="-0.11 .21 .966" size=".006 .11 .366" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_wall_2" type="box" pos="0.11 .21 .966" size=".006 .11 .366" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_wall_3" type="box" pos="0.33 .21 .966" size=".006 .11 .366" rgba="0.43 0.48 0.56 1" />
+    <geom name="shelf_back" type="box" pos="0 .326 .966" size=".336 .006 .366" rgba="0.43 0.48 0.56 1" />
+    <site name="shelf_color_0" type="box" pos="-0.22 .319 1.206" size=".102 .0005 .109" rgba="0.88 0.14 0.17 1" group="3" />
+    <site name="shelf_label_0" type="box" pos="-0.22 .099 1.086" size=".096 .0006 .005" rgba="0.88 0.14 0.17 1" group="3" />
+    <site name="shelf_color_1" type="box" pos="0 .319 1.206" size=".102 .0005 .109" rgba="0.96 0.40 0.10 1" group="3" />
+    <site name="shelf_label_1" type="box" pos="0 .099 1.086" size=".096 .0006 .005" rgba="0.96 0.40 0.10 1" group="3" />
+    <site name="shelf_color_2" type="box" pos="0.22 .319 1.206" size=".102 .0005 .109" rgba="0.94 0.77 0.12 1" group="3" />
+    <site name="shelf_label_2" type="box" pos="0.22 .099 1.086" size=".096 .0006 .005" rgba="0.94 0.77 0.12 1" group="3" />
+    <site name="shelf_color_3" type="box" pos="-0.22 .319 0.966" size=".102 .0005 .109" rgba="0.18 0.74 0.35 1" group="3" />
+    <site name="shelf_label_3" type="box" pos="-0.22 .099 0.846" size=".096 .0006 .005" rgba="0.18 0.74 0.35 1" group="3" />
+    <site name="shelf_color_4" type="box" pos="0 .319 0.966" size=".102 .0005 .109" rgba="0.12 0.73 0.66 1" group="3" />
+    <site name="shelf_label_4" type="box" pos="0 .099 0.846" size=".096 .0006 .005" rgba="0.12 0.73 0.66 1" group="3" />
+    <site name="shelf_color_5" type="box" pos="0.22 .319 0.966" size=".102 .0005 .109" rgba="0.22 0.48 0.95 1" group="3" />
+    <site name="shelf_label_5" type="box" pos="0.22 .099 0.846" size=".096 .0006 .005" rgba="0.22 0.48 0.95 1" group="3" />
+    <site name="shelf_color_6" type="box" pos="-0.22 .319 0.726" size=".102 .0005 .109" rgba="0.61 0.32 0.84 1" group="3" />
+    <site name="shelf_label_6" type="box" pos="-0.22 .099 0.606" size=".096 .0006 .005" rgba="0.61 0.32 0.84 1" group="3" />
+    <site name="shelf_color_7" type="box" pos="0 .319 0.726" size=".102 .0005 .109" rgba="0.92 0.42 0.65 1" group="3" />
+    <site name="shelf_label_7" type="box" pos="0 .099 0.606" size=".096 .0006 .005" rgba="0.92 0.42 0.65 1" group="3" />
+    <site name="shelf_color_8" type="box" pos="0.22 .319 0.726" size=".102 .0005 .109" rgba="0.95 0.95 0.97 1" group="3" />
+    <site name="shelf_label_8" type="box" pos="0.22 .099 0.606" size=".096 .0006 .005" rgba="0.95 0.95 0.97 1" group="3" />
+  </worldbody>
+  <contact>
+    <exclude body1="obstacle_body" body2="world" />
+    <exclude body1="left_upper" body2="left_base" />
+    <exclude body1="left_lower" body2="left_palm" />
+  </contact>
+  <equality>
+    <joint joint1="left_finger_a_joint" joint2="left_finger_b_joint" polycoef="0 1 0 0 0" solref="0.005 1" />
+  </equality>
+  <tendon>
+    <fixed name="left_grip">
+      <joint joint="left_finger_a_joint" coef="0.5" />
+      <joint joint="left_finger_b_joint" coef="0.5" />
+    </fixed>
+  </tendon>
+  <actuator>
+    <motor name="left_shoulder_x" joint="left_shoulder" gear="1 0 0 0 0 0" />
+    <motor name="left_shoulder_y" joint="left_shoulder" gear="0 1 0 0 0 0" />
+    <motor name="left_shoulder_z" joint="left_shoulder" gear="0 0 1 0 0 0" />
+    <motor name="left_elbow_x" joint="left_elbow" gear="1 0 0 0 0 0" />
+    <motor name="left_elbow_y" joint="left_elbow" gear="0 1 0 0 0 0" />
+    <motor name="left_elbow_z" joint="left_elbow" gear="0 0 1 0 0 0" />
+    <position name="left_gripper" tendon="left_grip" kp="6000" kv="60" ctrlrange="0 0.045" forcerange="-200 200" />
+  </actuator>
+</mujoco>

@@ -13,8 +13,17 @@ budget=(--no-auto-levels --total-steps 65536 --record-every 0)
 if [[ "${1:-}" == --full ]]; then
     shift
     default_run_dir="runs/studies/ppo_a2c_${reward_scheme}"
-    budget=(--auto-stages --min-level-steps 0 --stage-max-steps 10000000 --total-steps 40000000
-            --record-every 5000000 --record-episodes 5)
+    budget=(--auto-stages --min-level-steps 0 --record-every 5000000 --record-episodes 5)
+    unlimited=false
+    for flag in "$@"; do
+        if [[ "$flag" == --unlimited ]]; then
+            unlimited=true
+            break
+        fi
+    done
+    if [[ "$unlimited" == false ]]; then
+        budget+=(--stage-max-steps 10000000 --total-steps 40000000)
+    fi
 fi
 study_dir="${REACHER_GRASP_RUN_DIR:-$default_run_dir}"
 exec systemd-inhibit --what=sleep --mode=block --why="PPO A2C grasp training" \
