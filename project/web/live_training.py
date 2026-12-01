@@ -24,7 +24,8 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None,sce
     if scene=='shelf':
         from simulation.shelf_sorting import ShelfSortingEnv, shelf_camera, shelf_scene_options
         config=json.loads((run_path/'config.json').read_text())['env_config']
-        env=ShelfSortingEnv(shelf_version=config.get('shelf_version',1))
+        env=ShelfSortingEnv(shelf_version=config.get('shelf_version',1),
+                            shelf_extra_height=config.get('shelf_extra_height',0.))
         shelf_camera(env.model,camera)
         scene_option=shelf_scene_options()
     else:

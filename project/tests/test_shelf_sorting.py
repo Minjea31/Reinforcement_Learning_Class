@@ -351,6 +351,53 @@ class ShelfSortingTests(TestCase):
         self.assertTrue(wrong['wrong_color'])
         self.assertLess(wrong['episode_return'],correct['episode_return'])
 
+    def test_immediate_completion_requires_a_valid_released_placement(self):
+        for variant in ({}, {'tactile': True, 'cartesian_controller': True},
+                        {'tactile': True, 'stage2_clear_insertion': True, 'goal_delta': True}):
+            with self.subTest(variant=variant):
+                env = make_env(dict(task_mode='shelf_sorting', mode='shelf_curriculum',
+                                    stage=2, level=0, placement_hold_seconds=0., **variant))
+                self.addCleanup(env.close)
+                env.reset(seed=31)
+                action = np.zeros(7)
+                info = dict(env.info(), placed=False, placed_color=-1)
+                with (patch.object(env, '_advance', return_value=(0., 0.)),
+                      patch.object(env, 'info', return_value=info)):
+                    self.assertFalse(env.step(action)[2])
+                    info.update(placed=True, placed_color=env.color)
+                    self.assertFalse(env.step(action)[2])  # No prior lift.
+                    env.episode_lifted = True
+                    _, reward, ended, truncated, result = env.step(action)
+                    self.assertTrue(ended and result['is_success'])
+                    self.assertFalse(truncated)
+                    self.assertAlmostEqual(result['success_hold_seconds'], env.dt)
+                    self.assertEqual(result['reward_terms']['success'], 120.)
+                    self.assertAlmostEqual(reward, sum(result['reward_terms'].values()))
+
+    def test_supported_overhang_in_the_target_cell_ends_immediately(self):
+        for enabled, color, inset, expected in (
+                (False, 1, .028, False), (True, 1, .028, True),
+                (True, 2, .028, False), (True, 1, .005, False)):
+            with self.subTest(enabled=enabled, color=color, inset=inset):
+                env = make_env(dict(task_mode='shelf_sorting', mode='shelf_curriculum',
+                                    stage=2, level=0, placement_hold_seconds=0.,
+                                    placement_allow_overhang=enabled))
+                self.addCleanup(env.close)
+                env.reset(seed=31, options={'layout': dict(color=1, start=[.18, -.195, .627])})
+                position = cell_center(color)
+                position[1] = .10 + inset
+                env.data.qpos[env.payload_qpos:env.payload_qpos + 3] = position + [0., 0., .001]
+                env.episode_lifted = True
+                mujoco.mj_forward(env.model, env.data)
+                for _ in range(30):
+                    _, _, terminated, _, info = env.step(np.zeros(7))
+                    if terminated:
+                        break
+                self.assertEqual(info['is_success'], expected)
+                if expected:
+                    self.assertTrue(terminated)
+                    self.assertAlmostEqual(info['success_hold_seconds'], env.dt)
+
     def test_roundtrip_preserves_the_next_physical_step(self):
         self.env.reset(seed=41)
         action = np.linspace(-.2,.2,7)

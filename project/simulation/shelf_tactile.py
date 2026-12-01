@@ -5,17 +5,27 @@ import mujoco
 import numpy as np
 
 from simulation.grasp_quality import grasp_quality, payload_contacts
-from simulation.shelf_sorting import FLOORS, FRONT, FULL_INSERTION_DEPTH, HALF_WIDTH, OBS_DIM, TABLE, ShelfSortingEnv
+from simulation.shelf_sorting import FRONT, FULL_INSERTION_DEPTH, HALF_WIDTH, OBS_DIM, TABLE, ShelfSortingEnv
 
 TACTILE_OBS_DIM = OBS_DIM + 2
 GOAL_OFFSET_DIM = 3
 FORCE_REFERENCE_N = 200.
 STAGE2_CLEAR_INSERTION = 'stage2_clear_insertion'
+STAGE2_CLEARANCE_PROGRESS = 'stage2_clearance_progress'
+STAGE2_COLLISION_PREVIEW = 'stage2_collision_preview'
+STAGE2_REVERSE_INSERTION = 'stage2_reverse_insertion'
+STAGE2_WAYPOINT_INSERTION = 'stage2_waypoint_insertion'
+STAGE2_CLEAR_VARIANTS = (STAGE2_CLEAR_INSERTION, STAGE2_CLEARANCE_PROGRESS, STAGE2_COLLISION_PREVIEW,
+                         STAGE2_REVERSE_INSERTION, STAGE2_WAYPOINT_INSERTION)
 STAGE2_REWARD_VERSIONS = {
     'stage2_alignment': 'shelf_sorting_v2_stage2_alignment',
     'stage2_partial_insertion': 'shelf_sorting_v2_stage2_partial_insertion',
     'stage2_grasp_recovery': 'shelf_sorting_v2_stage2_grasp_recovery',
     STAGE2_CLEAR_INSERTION: 'shelf_sorting_v2_stage2_clear_insertion',
+    STAGE2_CLEARANCE_PROGRESS: 'shelf_sorting_v2_stage2_clearance_progress',
+    STAGE2_COLLISION_PREVIEW: 'shelf_sorting_v2_stage2_collision_preview',
+    STAGE2_REVERSE_INSERTION: 'shelf_sorting_v2_stage2_reverse_insertion',
+    STAGE2_WAYPOINT_INSERTION: 'shelf_sorting_v2_stage2_waypoint_insertion',
 }
 
 
@@ -70,7 +80,7 @@ class ShelfStage2AlignmentEnv(ShelfTactileEnv):
         pos, extent = info['payload_position'], info['payload_extent']
         front_edge = pos[1] + extent[1]
         bottom = pos[2] - extent[2]
-        floor = FLOORS[self.color // 3]
+        floor = self.floors[self.color // 3]
         if (abs(pos[0] - self.goal[0]) > HALF_WIDTH
                 or not FRONT - .12 <= front_edge <= FRONT + .02
                 or not floor - .004 <= bottom <= floor + .10):

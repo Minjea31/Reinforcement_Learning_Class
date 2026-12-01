@@ -20,9 +20,11 @@ TASK = 'shelf_sorting'
 MODES = ('shelf_curriculum', 'shelf_unified')
 COLOR_NAMES = ('빨강', '주황', '노랑', '초록', '청록', '파랑', '보라', '분홍', '흰색')
 FLOORS = np.array([1.092, .852, .612])
+SLOT_HEIGHT = .228
 COLUMNS = np.array([-.22, 0., .22])
 FRONT, BACK = .10, .32
 FULL_INSERTION_DEPTH = .11
+PARTIAL_SUPPORT_MARGIN = .01
 TABLE = .60
 HALF_WIDTH = .104
 MOTION = np.array([.012] * 6 + [.15])
@@ -40,7 +42,8 @@ PICKUP_GOALS = ('grasp', 'lift_1cm', 'lift_3cm', 'hold_1s')
 
 def shelf_camera(model, camera):
     """Aim from the open side so the viewer can see all nine cells."""
-    camera.lookat[:] = [0., -.04, .94]
+    added_height = model.geom('shelf_board_3').pos[2] - 1.326
+    camera.lookat[:] = [0., -.04, .94 + added_height / 2.]
     camera.distance, camera.azimuth, camera.elevation = 1.92, 115, -22
 
 
@@ -50,20 +53,38 @@ def shelf_scene_options():
     return options
 
 
-def cell_center(color):
+def cell_center(color, floors=FLOORS):
     row, col = divmod(color, 3)
-    return np.array([COLUMNS[col], .21, FLOORS[row] + .025])
+    return np.array([COLUMNS[col], .21, floors[row] + .025])
 
 
-def _load_model(has_obstacle):
-    if has_obstacle:
+def _load_model(has_obstacle, extra_height):
+    if has_obstacle and not extra_height:
         return mujoco.MjModel.from_xml_path(str(MODEL_PATH))
     # Keep the original XML readable by running learners and saved legacy policies.
     xml = ElementTree.parse(MODEL_PATH).getroot()
     world = xml.find('worldbody')
-    world.remove(world.find("body[@name='obstacle_body']"))
-    contact = xml.find('contact')
-    contact.remove(contact.find("exclude[@body1='obstacle_body']"))
+    if not has_obstacle:
+        world.remove(world.find("body[@name='obstacle_body']"))
+        contact = xml.find('contact')
+        contact.remove(contact.find("exclude[@body1='obstacle_body']"))
+    if extra_height:
+        def add_z(element, attr, offset):
+            x, y, z = element.attrib[attr].split()
+            element.set(attr, f'{x} {y} {float(z) + offset:.9f}')
+
+        for i in range(4):
+            add_z(world.find(f"geom[@name='shelf_board_{i}']"), 'pos', i * extra_height)
+        for name in ('shelf_back', *(f'shelf_wall_{i}' for i in range(4))):
+            geom = world.find(f"geom[@name='{name}']")
+            add_z(geom, 'pos', 1.5 * extra_height)
+            add_z(geom, 'size', 1.5 * extra_height)
+        for color in range(9):
+            step = 2 - color // 3
+            panel = world.find(f"site[@name='shelf_color_{color}']")
+            add_z(panel, 'pos', (step + .5) * extra_height)
+            add_z(panel, 'size', .5 * extra_height)
+            add_z(world.find(f"site[@name='shelf_label_{color}']"), 'pos', step * extra_height)
     return mujoco.MjModel.from_xml_string(ElementTree.tostring(xml, encoding='unicode'))
 
 
@@ -73,7 +94,8 @@ class ShelfSortingEnv(gym.Env):
     def __init__(self, *, mode='shelf_unified', stage=4, level=4, split='train',
                  shelf_catalog=None, max_steps=2000, render_mode=None,
                  reward_gamma=.999, physics_backend='cpu', shelf_version=None, pickup_goal=None,
-                 centered_pickup=False):
+                 centered_pickup=False, placement_hold_seconds=1., placement_allow_overhang=False,
+                 shelf_extra_height=0.):
         super().__init__()
         if mode not in MODES or stage not in range(1, 5) or level not in range(5):
             raise ValueError('Invalid shelf mode, stage, or level')
@@ -81,6 +103,14 @@ class ShelfSortingEnv(gym.Env):
             raise ValueError('Invalid shelf catalog split')
         if physics_backend not in ('cpu', 'warp'):
             raise ValueError('Invalid shelf physics backend')
+        if not np.isfinite(placement_hold_seconds) or not 0. <= placement_hold_seconds <= 1.:
+            raise ValueError('Shelf placement hold must be between 0 and 1 second')
+        self.placement_hold_seconds = placement_hold_seconds
+        self.placement_allow_overhang = placement_allow_overhang
+        if not np.isfinite(shelf_extra_height) or shelf_extra_height < 0.:
+            raise ValueError('Shelf slot height increase must be finite and nonnegative')
+        self.floors = FLOORS + shelf_extra_height * np.array([2., 1., 0.])
+        self.slot_height = SLOT_HEIGHT + shelf_extra_height
         self.mode, self.split = mode, split
         self.centered_pickup = centered_pickup
         self.configure(stage, level, pickup_goal)
@@ -90,8 +120,10 @@ class ShelfSortingEnv(gym.Env):
         self.shelf_version = shelf_version if shelf_version is not None else catalog_version or SHELF_VERSION
         if self.shelf_version not in (1, SHELF_VERSION) or catalog_version not in (None, self.shelf_version):
             raise ValueError('Shelf environment and layout catalog versions must agree')
+        if self.catalog and self.catalog.get('shelf_extra_height', 0.) != shelf_extra_height:
+            raise ValueError('Shelf environment and layout catalog must use the same slot height')
         self.has_obstacle = self.shelf_version == 1
-        self.model = _load_model(self.has_obstacle)
+        self.model = _load_model(self.has_obstacle, shelf_extra_height)
         self.data = mujoco.MjData(self.model)
         self.renderer = None
         self.physics = None
@@ -188,7 +220,7 @@ class ShelfSortingEnv(gym.Env):
         case = options.get('layout') or self._layout(seed)
         self.color = int(case['color'])
         self.start = np.asarray(case['start'], dtype=float)
-        self.goal = cell_center(self.color)
+        self.goal = cell_center(self.color, self.floors)
         self.steps = self.collision_total = 0
         self.grasp_seconds = self.lift_hold = self.placement_hold = 0.
         self.placement_cell = -1
@@ -263,6 +295,7 @@ class ShelfSortingEnv(gym.Env):
         extent = np.abs(rotation) @ self.model.geom_size[self.payload_geom]
         robot_contact, obstacle_contacts, shelf_contacts = False, set(), set()
         pad_contacts, support = set(), set()
+        supported_front, supported_back = set(), set()
         floor_contact = False
         for index, contact in enumerate(self.data.contact[:self.data.ncon]):
             left, right = int(contact.geom1), int(contact.geom2)
@@ -286,20 +319,34 @@ class ShelfSortingEnv(gym.Env):
                     pad_contacts.add(other)
                 if other in self.boards and force[0] > .1:
                     row = self.boards.index(other)
-                    supported = position[2] - extent[2] >= FLOORS[row] - .004
+                    supported = position[2] - extent[2] >= self.floors[row] - .004
                     if supported:
                         support.add(row)
+                        if self.placement_allow_overhang and abs(contact.frame[2]) >= .7:
+                            if contact.pos[1] <= position[1]:
+                                supported_front.add(row)
+                            if contact.pos[1] >= position[1]:
+                                supported_back.add(row)
             if shelf and not supported:
                 shelf_contacts.add((left, right))
         grasped = len(pad_contacts) == 2
         d = self.payload_dof
         slow = np.linalg.norm(self.data.qvel[d:d + 3]) <= .05 and np.linalg.norm(self.data.qvel[d + 3:d + 6]) <= .25
         cell = -1
-        if slow and not robot_contact and position[1] - extent[1] >= FRONT - .002 and position[1] + extent[1] <= BACK + .002:
+        if slow and not robot_contact and position[1] + extent[1] <= BACK + .002:
+            fully_inserted = position[1] - extent[1] >= FRONT - .002
             for row in support:
                 for col, center in enumerate(COLUMNS):
-                    if abs(position[0] - center) + extent[0] <= HALF_WIDTH + .002 and position[2] + extent[2] <= FLOORS[row] + .230:
-                        cell = row*3 + col
+                    candidate = row*3 + col
+                    # A released box can overhang the entrance if its center is inside
+                    # and the target board supports it on both sides of that center.
+                    stable_overhang = (self.placement_allow_overhang and candidate == self.color
+                                       and position[1] >= FRONT + PARTIAL_SUPPORT_MARGIN
+                                       and row in supported_front and row in supported_back)
+                    if ((fully_inserted or stable_overhang)
+                            and abs(position[0] - center) + extent[0] <= HALF_WIDTH + .002
+                            and position[2] + extent[2] <= self.floors[row] + self.slot_height + .002):
+                        cell = candidate
         info = dict(payload_position=position, goal_distance=float(np.linalg.norm(position - self.goal)),
                     grasped=(grasped,), payload_robot_contacts=int(robot_contact), used_arms=self.used_arms,
                     carried=self.carried, pickup_observed=self.pickup_observed, episode_lifted=self.episode_lifted,
@@ -342,7 +389,8 @@ class ShelfSortingEnv(gym.Env):
             carry = self._carry_progress(pos)
             row = self.color // 3
             fits = abs(pos[0] - self.goal[0]) + extent[0] <= HALF_WIDTH + .002
-            fits &= pos[2] - extent[2] >= FLOORS[row] - .004 and pos[2] + extent[2] <= FLOORS[row] + .230
+            fits &= (pos[2] - extent[2] >= self.floors[row] - .004
+                     and pos[2] + extent[2] <= self.floors[row] + self.slot_height + .002)
             if fits:
                 insert = self._insertion_depth(pos, extent)
         return np.array([approach, grasp, lift, carry, insert])
@@ -372,9 +420,9 @@ class ShelfSortingEnv(gym.Env):
         else:
             self.placement_hold = 0.
         self.placement_cell = cell
-        settled = self.placement_hold >= 1. - 1.e-9
         if self.stage != 1:
-            success = settled and cell == self.color
+            success = (self.episode_lifted and cell == self.color
+                       and self.placement_hold >= self.placement_hold_seconds - 1.e-9)
         elif self.pickup_goal == 'grasp':
             success = stable_grip
         elif self.pickup_goal == 'lift_1cm':
@@ -383,7 +431,7 @@ class ShelfSortingEnv(gym.Env):
             success = lifting
         else:
             success = self.lift_hold >= 1. - 1.e-9
-        wrong = bool(self.stage > 1 and settled and cell != self.color)
+        wrong = bool(self.stage > 1 and self.placement_hold >= 1. - 1.e-9 and cell != self.color)
         failed = bool(info['fallen'] or wrong or (not success and self._additional_failure(info)))
         terminated = success or failed
         truncated = self.steps >= self.max_steps and not terminated

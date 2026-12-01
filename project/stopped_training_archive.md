@@ -34,3 +34,29 @@
 | SAC | [PNG](runs/studies/three_models_1kg_masked_full/sac/reports/stage1/figures/success_rate.png) | [PNG](runs/studies/three_models_1kg_masked_full/sac/reports/stage1/figures/reward_curve.png) | [마지막 검증](runs/studies/three_models_1kg_masked_full/sac/validation_614400.json) · [체크포인트](runs/studies/three_models_1kg_masked_full/sac/latest/metadata.json) |
 
 과거에 웹에서 이미 정리한 통합 운반은 [통합 운반 보존 기록](runs/unified/README.md)에 있다. 1단계부터 시작한 목표 칸 위치 PPO는 32,768스텝에 2단계 체크포인트를 이어 쓰는 실험으로 전환하기 위해 종료했다. 첫 검증이 끝나기 전에 중단했으므로 학습 결과 표에는 넣지 않았다. [목표 칸 위치 PPO 종료 체크포인트](runs/studies/shelf_goal_delta/ppo_shelf_curriculum/ppo/latest/metadata.json)
+
+## 2026년 12월 2일 책장 실험 정리
+
+웹에 남은 종료 항목 4개를 로컬 학습 프로세스와 체크포인트로 확인했다. Mink PPO·A2C의 종료 스텝과 검증 결과는 별도 보고서에 있다. 아래 나머지 세 실험은 12월 1일 10:31~10:32 KST 무렵 마지막 상태를 기록했다. 마지막 웹 상태는 학습 또는 검증으로 표시됐으나 확인 시점에 해당 작업과 실행 잠금이 모두 해제돼 있었다. 이들의 실제 종료 원인은 기록에서 확인할 수 없어, 표에는 마지막으로 확인된 체크포인트와 완료 검증을 적었다. [Mink PPO·A2C 종료 보고서](shelf_mink_analysis.md)
+
+| 웹 실험·모델 | 마지막 저장 스텝 | 정체 구간 | 해당 구간 최고 검증 | 마지막 완료 검증 |
+|---|---:|---|---:|---|
+| 2단계 목표 칸 위치 입력 PPO | 15,466,496 | 2단계 난도 1 | 6/18 | 15,433,728스텝 · 0/18 |
+| 깊은 파지와 양쪽 접촉력 PPO | 3,096,576 | 1단계 난도 0 · 1cm 들기 | 0/18 | 3,080,192스텝 · 0/18 |
+| 전체 팔 제어 · 깊은 파지 PPO | 2,924,544 | 1단계 난도 0 · 1cm 들기 | 10/18 | 2,916,352스텝 · 0/18 |
+| 전체 팔 제어 · 깊은 파지 A2C | 3,031,040 | 1단계 난도 0 · 1cm 들기 | 2/18 | 3,014,656스텝 · 0/18 |
+
+### 2단계 목표 칸 위치 입력 PPO
+
+중앙 파지·낙하 복구 PPO의 10,846,208스텝 체크포인트를 이어받아, 물체에서 목표 칸까지의 위치 차이 3개를 관측에 추가했다. 운반 진행 보상과 중앙 파지 상태에서의 운반 개선 보상을 사용했고, 테이블에 떨어뜨린 뒤 1초 동안 재파지하지 못하면 에피소드를 종료했다. 11,206,656스텝에 난도 0을 통과했다. 난도 1 마지막 검증의 18개 모두 파지와 3cm 들기 이력이 있었고, 8개는 테이블 낙하 후 복구 시간 초과, 10개는 삽입 실패였다. 15,466,496스텝 검증은 시작 상태만 남아 있다. [마지막 완료 검증](runs/experiments/shelf_stage2_grasp_recovery_goal_delta/ppo/validation_15433728.json) · [그래프](runs/experiments/shelf_stage2_grasp_recovery_goal_delta/ppo/reports/stage2/figures/training_overview.png) · [체크포인트](runs/experiments/shelf_stage2_grasp_recovery_goal_delta/ppo/latest/metadata.json)
+
+### 깊은 파지와 양쪽 접촉력 PPO
+
+전체 팔 제어 보상에 집게 접근·정렬, 깊은 파지, 양쪽 중 약한 패드의 힘 보상을 더했다. 각 항목의 최고값이 개선될 때 최대 6, 10, 6점을 받는다. 힘 보상은 패드 힘 12N에서 포화하고, 얕은 파지는 에피소드당 최대 8점을 감점한다. 1cm 들기 검증 94회에서 성공이 0건이었고, 마지막 검증은 18개 모두 안정 파지 이전에 멈췄다. [보상 코드](simulation/shelf_grasp_strength.py) · [마지막 검증](runs/studies/shelf_grasp_strength/ppo_shelf_curriculum/ppo/validation_3080192.json) · [그래프](runs/studies/shelf_grasp_strength/ppo_shelf_curriculum/ppo/reports/stage1/figures/training_overview.png) · [체크포인트](runs/studies/shelf_grasp_strength/ppo_shelf_curriculum/ppo/latest/metadata.json)
+
+### 전체 팔 제어 · 깊은 파지 PPO·A2C
+
+정책이 집게 위치와 방향 증분을 정하면 감쇠 역기구학과 관절 PD가 팔을 움직였다. 공통 접근·정렬, 파지, 들기 보상에 중앙·깊은 파지 보상을 더했다. 두 모델 모두 65,536스텝에 파지를 통과했다. 마지막 1cm 검증에서 PPO는 14개를 안정적으로 잡았으나 모두 들기에 실패했고, A2C는 18개 모두 안정 파지에 실패했다. [제어·보상 코드](simulation/shelf_cartesian.py)
+
+- PPO [마지막 검증](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/ppo/validation_2916352.json) · [그래프](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/ppo/reports/stage1/figures/training_overview.png) · [체크포인트](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/ppo/latest/metadata.json)
+- A2C [마지막 검증](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/a2c/validation_3014656.json) · [그래프](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/a2c/reports/stage1/figures/training_overview.png) · [체크포인트](runs/studies/shelf_cartesian/ppo_a2c_shelf_curriculum/a2c/latest/metadata.json)

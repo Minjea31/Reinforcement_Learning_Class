@@ -7,8 +7,8 @@ import numpy as np
 import torch
 
 from simulation.curriculum import make_env
-from simulation.shelf_sorting import FLOORS, TABLE
-from simulation.shelf_tactile import FORCE_REFERENCE_N, STAGE2_CLEAR_INSERTION, STAGE2_REWARD_VERSIONS
+from simulation.shelf_sorting import TABLE
+from simulation.shelf_tactile import FORCE_REFERENCE_N, STAGE2_CLEAR_VARIANTS, STAGE2_REWARD_VERSIONS
 
 EPISODES = 18
 
@@ -37,7 +37,7 @@ class AirborneGraspLoss:
                 other = contact.geom1
             else:
                 continue
-            if other == self.table or (other in env.boards and bottom >= FLOORS[env.boards.index(other)] - .004):
+            if other == self.table or (other in env.boards and bottom >= env.floors[env.boards.index(other)] - .004):
                 mujoco.mj_contactForce(env.model, env.data, index, self.force)
                 if self.force[0] > .1:
                     return False
@@ -67,7 +67,10 @@ def evaluate_shelf(policy, normalizer, episodes, seed, max_steps, gamma, *, env_
     previous_mode = policy.training
     policy.eval()
     records = []
+    clear_insertion = (any(env_config.get(flag) for flag in STAGE2_CLEAR_VARIANTS)
+                       or (env_config.get('final_boss') and env.stage > 1))
     measure_grasp = (measure_grasp or env_config.get('cartesian_controller')
+                     or env_config.get('final_boss')
                      or any(env_config.get(key) for key in STAGE2_REWARD_VERSIONS))
     try:
         for episode in range(episodes):
@@ -114,11 +117,15 @@ def evaluate_shelf(policy, normalizer, episodes, seed, max_steps, gamma, *, env_
             if grasp is not None:
                 record.update(airborne_grasp_losses=grasp.events, duration_seconds=env.steps*env.dt,
                               gripper_force_time_ns=float(info['episode_gripper'])*FORCE_REFERENCE_N)
-            if env_config.get(STAGE2_CLEAR_INSERTION):
+            if clear_insertion:
                 record.update(settled_in_target=bool(info['settled_in_target']),
                               arm_shelf_contact_steps=info['arm_shelf_contact_steps'],
                               arm_shelf_contact_events=info['arm_shelf_contact_events'],
+                              first_arm_shelf_contact=info['first_arm_shelf_contact'],
                               safe_insertion_progress=info['safe_insertion_progress'])
+            for key in ('preview_checks', 'preview_interventions', 'preview_unresolved'):
+                if key in info:
+                    record[key] = info[key]
             records.append(record)
     finally:
         env.close()
@@ -139,10 +146,14 @@ def evaluate_shelf(policy, normalizer, episodes, seed, max_steps, gamma, *, env_
                         airborne_grasp_loss_events=sum(row['airborne_grasp_losses'] for row in records),
                         mean_gripper_force_n=average('gripper_force_time_ns')/average('duration_seconds'),
                         mean_gripper_force_time_ns=average('gripper_force_time_ns'))
-    if env_config.get(STAGE2_CLEAR_INSERTION):
+    if clear_insertion:
         contacts.update(settled_rate=average('settled_in_target'),
                         arm_contact_free_rate=sum(r['arm_shelf_contact_steps'] == 0 for r in records) / episodes,
-                        mean_arm_shelf_contact_steps=average('arm_shelf_contact_steps'))
+                        mean_arm_shelf_contact_steps=average('arm_shelf_contact_steps'),
+                        mean_safe_insertion_progress=average('safe_insertion_progress'),
+                        first_arm_shelf_contact_phases=dict(Counter(
+                            row['first_arm_shelf_contact']['phase'] for row in records
+                            if row['first_arm_shelf_contact'] is not None)))
     return dict(env_config=env_config, episodes=episodes, records=records, by_color=by_color,
                 success_rate=len(successes)/episodes, grasp_rate=average('grasped'),
                 lift_rate=average('lifted'), placement_rate=average('placed'),
@@ -157,5 +168,8 @@ def rank(result):
         effort_score = (-result['successful_torque'], -result['mean_shelf_contacts']) if 'mean_shelf_contacts' in result else (
             -result['mean_obstacle_contacts'], -result['successful_torque'])
         return (result['success_rate'], *effort_score, result['mean_return'], result['steps'])
+    if any(result.get('env_config', {}).get(flag) for flag in STAGE2_CLEAR_VARIANTS[1:]):
+        return (0., result['arm_contact_free_rate'], result['mean_safe_insertion_progress'],
+                result['settled_rate'], -result['mean_arm_shelf_contact_steps'], result['steps'])
     return (0., result['lift_rate'], result['grasp_rate'], result['mean_goal_progress'],
             result['mean_return'], result['steps'])

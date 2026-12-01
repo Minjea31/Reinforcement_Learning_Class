@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,10 +20,12 @@ from evaluation.shelf_evaluation import EPISODES, evaluate_shelf, rank
 from simulation.curriculum import Curriculum, make_env
 from simulation.grasp_quality import CENTERED_PICKUP_SUFFIX
 from simulation.shelf_cartesian import CARTESIAN_OBS_DIM, CARTESIAN_REWARD_VERSION
-from simulation.shelf_clear_insertion import CLEAR_INSERTION_EXTRA_OBS
+from simulation.shelf_clear_insertion import CLEAR_INSERTION_EXTRA_OBS, FINAL_BOSS_REWARD_VERSION
 from simulation.shelf_grasp_strength import GRASP_STRENGTH_OBS_DIM, GRASP_STRENGTH_REWARD_VERSION
 from simulation.shelf_sorting import LEGACY_OBS_DIM, OBS_DIM, PICKUP_GOALS, SHELF_VERSION, TASK, TEST_SEED, VALIDATION_SEED
-from simulation.shelf_tactile import GOAL_OFFSET_DIM, STAGE2_CLEAR_INSERTION, STAGE2_REWARD_VERSIONS, TACTILE_OBS_DIM
+from simulation.shelf_tactile import (
+    GOAL_OFFSET_DIM, STAGE2_CLEAR_VARIANTS, STAGE2_REVERSE_INSERTION, STAGE2_REWARD_VERSIONS, TACTILE_OBS_DIM,
+)
 from training.algorithms import EpisodeSeeds, EvaluationPolicy, build_model
 from training.history import TrainingHistory, atomic_json, reconcile_unified_history
 from training.study_budget import learn_exact, stage_progress
@@ -38,6 +41,10 @@ PROMOTION_VALIDATIONS = 2
 
 def read_json(path):
     return json.loads(path.read_text()) if path.is_file() else None
+
+
+def placement_rule(env_config):
+    return env_config.get('placement_hold_seconds', 1.), env_config.get('placement_allow_overhang', False)
 
 
 def configure(config, controller):
@@ -98,13 +105,18 @@ def train(args):
     cartesian = getattr(args, 'cartesian_controller', False)
     goal_delta = getattr(args, 'goal_delta', False)
     grasp_strength = getattr(args, 'grasp_strength', False)
-    if goal_delta and not (cartesian or stage2_reward in ('stage2_grasp_recovery', STAGE2_CLEAR_INSERTION)):
+    final_boss = getattr(args, 'final_boss', False)
+    shelf_extra_height = getattr(args, 'shelf_extra_height', 0.)
+    if final_boss and not (staged and args.algorithm == 'ppo' and args.tactile and goal_delta
+                           and args.physics_backend == 'cpu' and not (cartesian or stage2_reward or grasp_strength)):
+        raise ValueError('Final Boss requires tactile PPO with goal offsets and joint control')
+    if goal_delta and not (final_boss or cartesian or stage2_reward in ('stage2_grasp_recovery', *STAGE2_CLEAR_VARIANTS)):
         raise ValueError('Goal offsets require the Cartesian or Stage 2 grasp recovery environment')
-    clear_insertion = stage2_reward == STAGE2_CLEAR_INSERTION
+    clear_insertion = final_boss or stage2_reward in STAGE2_CLEAR_VARIANTS
     if clear_insertion and not goal_delta:
         raise ValueError('Clear insertion requires goal offsets')
     mink_python = getattr(args, 'mink_python', None)
-    centered_pickup = getattr(args, 'centered_pickup', False)
+    centered_pickup = final_boss or getattr(args, 'centered_pickup', False)
     mode = 'shelf_' + args.mode
     catalog_data = catalog.read_bytes()
     shelf_version = json.loads(catalog_data)['version']
@@ -126,10 +138,13 @@ def train(args):
         web_run_name=args.study_id+'_'+args.algorithm, study_id=args.study_id, stream_port=args.stream_port,
         auto_levels=staged, auto_stages=staged, level_pass_steps={},
         env_config=dict(task_mode=TASK, mode=mode, shelf_catalog=str(catalog), shelf_version=shelf_version,
-                        physics_backend=args.physics_backend),
+                        physics_backend=args.physics_backend, placement_hold_seconds=0.,
+                        placement_allow_overhang=True),
     )
     if args.tactile:
         config['env_config']['tactile'] = True
+    if shelf_extra_height:
+        config['env_config']['shelf_extra_height'] = shelf_extra_height
     if cartesian:
         config.update(observation_dim=CARTESIAN_OBS_DIM, reward_version=CARTESIAN_REWARD_VERSION,
                       action_mode='cartesian_7')
@@ -141,11 +156,17 @@ def train(args):
         config['reward_version'] = STAGE2_REWARD_VERSIONS[stage2_reward]
         config['auto_stages'] = False
         config['env_config'][stage2_reward] = True
+    if final_boss:
+        config['reward_version'] = FINAL_BOSS_REWARD_VERSION
+        config['env_config']['final_boss'] = True
     if goal_delta:
         config['observation_dim'] += GOAL_OFFSET_DIM
         config['env_config']['goal_delta'] = True
     if clear_insertion:
         config['observation_dim'] += CLEAR_INSERTION_EXTRA_OBS
+    if stage2_reward == STAGE2_REVERSE_INSERTION:
+        config['env_config']['reverse_starts'] = str(args.reverse_starts)
+        config['reverse_starts_sha256'] = hashlib.sha256(args.reverse_starts.read_bytes()).hexdigest()
     if grasp_strength:
         config.update(reward_version=GRASP_STRENGTH_REWARD_VERSION, observation_dim=GRASP_STRENGTH_OBS_DIM)
         config['env_config']['grasp_strength'] = True
@@ -161,18 +182,30 @@ def train(args):
         config['centered_pickup_start_steps'] = saved.get('centered_pickup_start_steps',
                                                          previous['steps'] if previous else 0)
     migrate_pickup = False
+    migrate_placement = False
     if previous:
         fixed = ('algorithm','task_mode','physics_backend','device','shelf_catalog_sha256','seed',
                  'action_dim','observation_dim','rollout_steps','max_steps','eval_every')
         expected_reward = base_reward if migrate_centered else config['reward_version']
         if (any(config[key] != saved[key] for key in fixed) or expected_reward != saved['reward_version']
+                or config.get('reverse_starts_sha256') != saved.get('reverse_starts_sha256')
                 or config.get('ik_controller') != saved.get('ik_controller')
+                or shelf_extra_height != saved['env_config'].get('shelf_extra_height', 0.)
                 or (args.total_steps is not None and previous['steps'] > args.total_steps)):
             raise ValueError('The shelf checkpoint has an incompatible device, layout, or training configuration')
         controller = Curriculum(**saved['level_controller'])
+        migrate_placement = (controller.stage > 1 and
+                             placement_rule(saved['env_config']) != placement_rule(config['env_config']))
+        if migrate_placement:
+            controller.passes = 0
+            config['placement_rule_start_steps'] = previous['steps']
+        elif 'placement_rule_start_steps' in saved:
+            config['placement_rule_start_steps'] = saved['placement_rule_start_steps']
         if migrate_centered and controller.stage == 1:
             controller.passes = 0
         if stage2_reward:
+            config['forked_from'] = saved['forked_from']
+        if final_boss and 'forked_from' in saved:
             config['forked_from'] = saved['forked_from']
         config.update(stage_start_steps=saved['stage_start_steps'], level_pass_steps=saved['level_pass_steps'])
         if saved.get('split_pickup'):
@@ -244,10 +277,12 @@ def train(args):
                 or bool(value.get('env_config', {}).get('centered_pickup')) != centered_pickup
                 or bool(value.get('env_config', {}).get('cartesian_controller')) != cartesian
                 or bool(value.get('env_config', {}).get('goal_delta')) != goal_delta
-                or bool(value.get('env_config', {}).get(STAGE2_CLEAR_INSERTION)) != clear_insertion
+                or (controller.stage > 1 and placement_rule(value.get('env_config', {}))
+                    != placement_rule(validation_env))
+                or (stage2_reward is not None and not value.get('env_config', {}).get(stage2_reward))
                 or bool(value.get('env_config', {}).get('grasp_strength')) != grasp_strength
                 or value.get('env_config', {}).get('mink_python') != config['env_config'].get('mink_python')):
-            value = evaluate_shelf(policy,normalizer.normalize_obs,EPISODES,VALIDATION_SEED,args.max_steps,.999,
+            value = evaluate_shelf(policy,normalizer.normalize_obs,EPISODES,VALIDATION_SEED,args.max_steps,model.gamma,
                                    env_config=validation_env,stop_requested=lambda:stopping,
                                    progress_callback=journal.evaluation_progress(steps),
                                    frame_callback=monitor.evaluation_frames(steps))
@@ -264,6 +299,14 @@ def train(args):
             name = goal
             score_path = folder/f'{goal}_score.json'
         best = read_json(score_path)
+        if (stage > 1 and best is not None
+                and placement_rule(best.get('env_config', {})) != placement_rule(validation_env)):
+            archive = run/'previous_placement_rule'/f"steps-{best['steps']}"/folder.relative_to(run)
+            if (folder/name).is_dir():
+                shutil.copytree(folder/name, archive/name, dirs_exist_ok=True)
+            archive.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(score_path, archive/score_path.name)
+            best = None
         if best is None or rank(value) > rank(best):
             folder.mkdir(parents=True, exist_ok=True)
             save_bundle(folder,model,normalizer,config,raw.next_seed,name,include_buffer=False)
@@ -271,19 +314,19 @@ def train(args):
         comparison = {key:value[key] for key in ('success_rate','grasp_rate','lift_rate','mean_return','by_color')}
         if goal is not None:
             comparison['pickup_goal'] = goal
-        if stage2_reward or cartesian:
+        if stage2_reward or cartesian or final_boss:
             comparison['validation_grip'] = {key:value[key] for key in (
                 'episodes', 'airborne_grasp_loss_episodes', 'mean_gripper_force_n', 'mean_shelf_contacts')}
-            if stage2_reward in ('stage2_grasp_recovery', STAGE2_CLEAR_INSERTION) or cartesian:
+            if stage2_reward in ('stage2_grasp_recovery', *STAGE2_CLEAR_VARIANTS) or cartesian or final_boss:
                 comparison['validation_grip']['table_drop_timeouts'] = value['failure_counts'].get('table_drop_timeout', 0)
-        if clear_insertion:
+        if clear_insertion and stage > 1:
             comparison.update(settled_rate=value['settled_rate'], arm_contact_free_rate=value['arm_contact_free_rate'],
                               mean_arm_shelf_contact_steps=value['mean_arm_shelf_contact_steps'])
         atomic_json(run/'comparison_status.json',dict(comparison,algorithm=args.algorithm,steps=steps,
                     stage=stage,validation_level=level,**stage_progress(config,steps)))
         live.status(dict(validation_level=level,validation_success_rate=value['success_rate'],
                          validation_grasp_rate=value['grasp_rate'],validation_lift_rate=value['lift_rate']))
-        if stage2_reward or cartesian:
+        if stage2_reward or cartesian or final_boss:
             live.status(dict(validation_grip=comparison['validation_grip']))
         if staged:
             advanced = observe_curriculum(config,controller,value['success_rate'],steps)
@@ -304,7 +347,10 @@ def train(args):
 
     try:
         send_scene()
-        if migrate_pickup or migrate_centered:
+        if migrate_placement:
+            # An evaluation queued under the previous rule stays in that record.
+            meta = checkpoint(False)
+        elif migrate_pickup or migrate_centered:
             meta = checkpoint(bool(not migrate_pickup and previous['jobs']['validate']))
         else:
             meta = previous or checkpoint(False)

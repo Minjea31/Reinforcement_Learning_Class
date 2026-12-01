@@ -12,7 +12,7 @@ import numpy as np
 from evaluation.unified_preflight import _rotation, _rotvec
 from simulation.dual_reacher import MAX_ROT, rotvec_quat
 from simulation.shelf_sorting import (
-    COLOR_NAMES, COLUMNS, DEFAULT_CATALOG, FLOORS, FRONT, HELD_DISTANCES, MODEL_PATH, MOTION,
+    COLOR_NAMES, COLUMNS, DEFAULT_CATALOG, FRONT, HELD_DISTANCES, MODEL_PATH, MOTION,
     PHYSICS_STATE, SHELF_VERSION, START_DISTANCES, ShelfSortingEnv, cell_center,
 )
 from training.history import atomic_json
@@ -42,7 +42,7 @@ class Reference:
             self.scratch.mocap_pos[env.obstacle_mocap] = case['obstacle']
         if reset:
             self.env.reset(seed=seed, options={'layout': case})
-        self.target = env.goal.copy() if target_color is None else cell_center(target_color)
+        self.target = env.goal.copy() if target_color is None else cell_center(target_color, env.floors)
         self.floor = self.target[2] - .025
         self.info = env.info()
         self.held = [None] * len(HELD_DISTANCES)

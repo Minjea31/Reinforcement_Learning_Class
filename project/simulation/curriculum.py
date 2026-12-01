@@ -200,12 +200,18 @@ def make_env(env_config=None, **kwargs):
     if config is not None and config.get('task_mode') == 'shelf_sorting':
         config.pop('task_mode')
         if config.pop('tactile', False):
-            from simulation.shelf_tactile import STAGE2_CLEAR_INSERTION, STAGE2_ENVIRONMENTS, ShelfTactileEnv
+            from simulation.shelf_tactile import STAGE2_CLEAR_VARIANTS, STAGE2_ENVIRONMENTS, ShelfTactileEnv
             cartesian = config.pop('cartesian_controller', False)
             variants = [env for flag, env in STAGE2_ENVIRONMENTS.items() if config.pop(flag, False)]
-            if config.pop(STAGE2_CLEAR_INSERTION, False):
-                from simulation.shelf_clear_insertion import ShelfStage2ClearInsertionEnv
-                variants.append(ShelfStage2ClearInsertionEnv)
+            for flag in STAGE2_CLEAR_VARIANTS:
+                if config.pop(flag, False):
+                    from simulation.shelf_insertion_variants import STAGE2_CLEAR_ENVIRONMENTS
+                    variants.append(STAGE2_CLEAR_ENVIRONMENTS[flag])
+            if config.pop('final_boss', False):
+                if variants or cartesian or not config.get('centered_pickup'):
+                    raise ValueError('Final Boss requires the centered pickup and joint control configuration')
+                from simulation.shelf_clear_insertion import ShelfFinalBossEnv
+                return ShelfFinalBossEnv(**config, **kwargs, physics_backend=backend)
             if variants and (cartesian or config.get('centered_pickup') or len(variants) != 1
                              or config.get('stage') != 2):
                 raise ValueError('Select one tactile shelf reward experiment at stage 2')

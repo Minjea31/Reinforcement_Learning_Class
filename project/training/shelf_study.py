@@ -47,7 +47,8 @@ def read_json(path):
 
 def study_combinations(args):
     return [(mode, algorithm) for mode, algorithm in COMBINATIONS
-            if args.mode in ('both', mode) and (not single_learner(args) or algorithm == 'ppo')]
+            if args.mode in ('both', mode) and args.algorithm in (None, algorithm)
+            and (not single_learner(args) or algorithm == 'ppo')]
 
 
 def single_learner(args):
@@ -386,6 +387,7 @@ def study(args, selected, shelf_version):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--mode',choices=('both','curriculum','unified'),default='both')
+    p.add_argument('--algorithm', choices=('ppo','a2c'), help='Launch only this algorithm in the existing study folder')
     p.add_argument('--physics-backend',choices=('auto','cpu','warp'),default='auto')
     p.add_argument('--catalog',type=Path)
     p.add_argument('--run-root',type=Path)
@@ -425,6 +427,8 @@ def main():
         p.error('--cartesian-controller requires --mode curriculum --physics-backend cpu --tactile')
     if single_learner(args) and (not args.cartesian_controller or args.mink_python):
         p.error('This shelf variant requires the in-house Cartesian controller')
+    if single_learner(args) and args.algorithm == 'a2c':
+        p.error('This shelf variant requires PPO')
     if args.mink_python:
         args.mink_python = args.mink_python.absolute()
         if not args.cartesian_controller or not args.mink_python.is_file():

@@ -9,7 +9,10 @@ from tempfile import TemporaryDirectory
 from time import sleep
 
 from simulation.grasp_quality import CENTERED_PICKUP_SUFFIX
-from simulation.shelf_tactile import STAGE2_CLEAR_INSERTION, STAGE2_REWARD_VERSIONS
+from simulation.shelf_tactile import (
+    STAGE2_CLEARANCE_PROGRESS, STAGE2_CLEAR_INSERTION, STAGE2_CLEAR_VARIANTS, STAGE2_COLLISION_PREVIEW,
+    STAGE2_REVERSE_INSERTION, STAGE2_REWARD_VERSIONS, STAGE2_WAYPOINT_INSERTION,
+)
 from training.history import atomic_json
 from training.shelf_worker import train
 from training.study_checkpoint import RESUME_STATE, checked_bundle, recover_unified_bundle
@@ -23,6 +26,10 @@ EXPERIMENT_LABELS = {
     'stage2_partial_insertion': '책장 · 2단계 부분 삽입 PPO',
     'stage2_grasp_recovery': '책장 · 2단계 중앙 파지·낙하 복구 PPO',
     STAGE2_CLEAR_INSERTION: '책장 · 2단계 무충돌 정렬·삽입 PPO',
+    STAGE2_CLEARANCE_PROGRESS: '책장 · 2단계 여유 거리 보상 PPO',
+    STAGE2_COLLISION_PREVIEW: '책장 · 2단계 충돌 예측 PPO',
+    STAGE2_REVERSE_INSERTION: '책장 · 2단계 역순 삽입 PPO',
+    STAGE2_WAYPOINT_INSERTION: '책장 · 2단계 칸별 경유점 보상 PPO',
 }
 
 
@@ -84,6 +91,7 @@ def worker_options(run, metadata, additional_steps, variant):
         run_dir=run, catalog=Path(metadata['env_config']['shelf_catalog']), mode='curriculum',
         algorithm='ppo', tactile=True, resume=True, split_pickup=False, stage2_reward=variant,
         goal_delta=bool(metadata['env_config'].get('goal_delta')),
+        reverse_starts=Path(metadata['env_config']['reverse_starts']) if variant == STAGE2_REVERSE_INSERTION else None,
         physics_backend=config['physics_backend'], device=config['device'], seed=config['seed'],
         max_steps=config['max_steps'], total_steps=total, rollout_steps=config['rollout_steps'],
         eval_every=config['eval_every'], save_every=8192, stream_port=0, study_id=config['study_id'])
@@ -92,7 +100,7 @@ def worker_options(run, metadata, additional_steps, variant):
 def publish_study(metadata, credentials, total_steps, variant):
     config = metadata['config']
     label, starting_steps = EXPERIMENT_LABELS[variant], metadata['steps']
-    if metadata['env_config'].get(STAGE2_CLEAR_INSERTION):
+    if variant in STAGE2_CLEAR_VARIANTS:
         starting_steps = config['forked_from']['steps']
     elif metadata['env_config'].get('goal_delta'):
         label = '책장 · 2단계 목표 칸 위치 입력 · PPO'
@@ -126,18 +134,27 @@ def main():
     budget.add_argument('--prepare', action='store_true', help='Copy the checkpoint without starting training')
     budget.add_argument('--steps', type=int, help='Additional environment steps for this invocation')
     budget.add_argument('--unlimited', action='store_true', help='Continue until Stage 2 is complete')
-    parser.add_argument('--variant', choices=tuple(key for key in EXPERIMENT_LABELS if key != STAGE2_CLEAR_INSERTION),
+    parser.add_argument('--variant', choices=tuple(key for key in EXPERIMENT_LABELS if key not in STAGE2_CLEAR_VARIANTS),
                         default='stage2_alignment')
     variant = parser.add_mutually_exclusive_group()
     variant.add_argument('--goal-delta', action='store_true',
                          help='Continue the best Stage 2 grasp recovery policy with target slot offsets')
     variant.add_argument('--clear-insertion', action='store_true',
                          help='Branch from the Stage 2 goal offset PPO for collision-free insertion')
+    variant.add_argument('--followup', choices=STAGE2_CLEAR_VARIANTS[1:],
+                         help='Branch from a shared Stage 2 collision-free insertion policy')
+    parser.add_argument('--source', type=Path, default=ROOT/'runtime/shelf_stage2_followups/source')
+    parser.add_argument('--reverse-starts', type=Path, default=ROOT/'runtime/shelf_reverse_insertion/catalog.json')
+    parser.add_argument('--run-dir', type=Path, help='Use a separate directory for offline verification')
     parser.add_argument('--web', action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument('--connection-dir', type=Path, default=ROOT/'runtime/web_connection')
     args = parser.parse_args()
     run = ROOT/'runs/experiments'/f'shelf_{args.variant}'/'ppo'
-    if args.goal_delta or args.clear_insertion:
+    if args.followup:
+        source_checkpoint = args.source.resolve()
+        args.variant = args.followup
+        run = ROOT/'runs/experiments'/f'shelf_{args.followup}'/'ppo'
+    elif args.goal_delta or args.clear_insertion:
         if args.variant != 'stage2_grasp_recovery':
             parser.error('This shelf fork requires --variant stage2_grasp_recovery')
         from training.shelf_goal_delta import CLEAR_INSERTION_STUDY_ID, STUDY_ID, prepare_goal_delta_checkpoint
@@ -147,15 +164,23 @@ def main():
         source_checkpoint = run/'level_checkpoints/stage-2/level-0'
         study_id = CLEAR_INSERTION_STUDY_ID if args.clear_insertion else STUDY_ID
         run = ROOT/'runs/experiments'/study_id/'ppo'
+    if args.run_dir:
+        if args.web:
+            parser.error('--run-dir requires --no-web')
+        run = args.run_dir.resolve()
     run.mkdir(parents=True, exist_ok=True)
     with (run/'.trainer.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error('This Stage 2 experiment is already running')
-        metadata = (prepare_goal_delta_checkpoint(source_checkpoint, run, clear_insertion=args.clear_insertion)
-                    if args.goal_delta or args.clear_insertion
-                    else prepare_checkpoint(SOURCE, run, args.variant))
+        if args.goal_delta or args.clear_insertion or args.followup:
+            from training.shelf_goal_delta import prepare_goal_delta_checkpoint
+            reverse_starts = args.reverse_starts.resolve() if args.variant == STAGE2_REVERSE_INSERTION else None
+            metadata = prepare_goal_delta_checkpoint(source_checkpoint, run, clear_insertion=args.clear_insertion,
+                                                     followup=args.followup, reverse_starts=reverse_starts)
+        else:
+            metadata = prepare_checkpoint(SOURCE, run, args.variant)
         config = metadata['config']
         if args.steps is not None and (args.steps < config['rollout_steps'] or args.steps % config['rollout_steps']):
             parser.error(f"--steps must be a positive multiple of {config['rollout_steps']}")

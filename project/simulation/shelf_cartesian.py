@@ -6,7 +6,7 @@ import numpy as np
 
 from simulation.dual_reacher import MAX_ROT, quat_rotvec, rotvec_quat
 from simulation.grasp_quality import CENTERED_GRIP_WEIGHT, grasp_quality
-from simulation.shelf_sorting import FLOORS, FRONT, FULL_INSERTION_DEPTH, HALF_WIDTH, MODEL_PATH, MOTION
+from simulation.shelf_sorting import FRONT, FULL_INSERTION_DEPTH, HALF_WIDTH, MODEL_PATH, MOTION
 from simulation.shelf_tactile import GOAL_OFFSET_DIM, TACTILE_OBS_DIM, ShelfTactileEnv
 
 CARTESIAN_OBS_DIM = TACTILE_OBS_DIM + 2
@@ -119,7 +119,7 @@ class ShelfCartesianEnv(ShelfTactileEnv):
             return 0.
         position, extent = info['payload_position'], info['payload_extent']
         bottom = position[2] - extent[2]
-        floor = FLOORS[self.color // 3]
+        floor = self.floors[self.color // 3]
         near = (abs(position[0] - self.goal[0]) + extent[0] <= HALF_WIDTH + .015
                 and FRONT - .12 <= position[1] + extent[1] <= FRONT + .03
                 and floor - .004 <= bottom <= floor + .08)

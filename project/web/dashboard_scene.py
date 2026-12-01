@@ -50,7 +50,8 @@ class Scene:
         self.shelf = config.get('task_mode')=='shelf_sorting'
         self.camera = mujoco.MjvCamera()
         self.options = shelf_scene_options() if self.shelf else None
-        self.env = (ShelfSortingEnv(shelf_version=config.get('shelf_version',1))
+        self.env = (ShelfSortingEnv(shelf_version=config.get('shelf_version',1),
+                                    shelf_extra_height=config.get('shelf_extra_height',0.))
                     if self.shelf else DualReacherEnv())
         try:
             self.renderer = mujoco.Renderer(self.env.model,height=350,width=560)
