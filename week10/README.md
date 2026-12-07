@@ -3,16 +3,18 @@
 강의 `09-Deep Q-Network.pdf` p.10·13·32–35·41 기반. Python 3.14, NumPy 2.4.6, Gymnasium 1.2.3에서 실행했다. DeZero 공식 소스는 vendor에 라이선스와 함께 포함한다. PPT 제작 의존성은 필요 없다.
 
 ```bash
-python -m venv .env
-.env/bin/pip install -r requirements.txt
-.env/bin/python experiment.py q1 --workers 8
-.env/bin/python evaluate.py q1 --seed 0
-.env/bin/python check_results.py
+cd ~/Reinforcement_Learning_class/week10
+conda activate base
+python experiment.py q1 --workers 8
+python evaluate.py q1 --seed 0
+python check_results.py
 # Q1 결과와 PPT 정리를 마친 다음 Q2 실행
-.env/bin/python experiment.py q2 --workers 8
-.env/bin/python evaluate.py q2 --seed 0
-.env/bin/python check_results.py
+python experiment.py q2 --workers 8
+python evaluate.py q2 --seed 0
+python check_results.py
 ```
+
+다른 PC에서는 `conda create -n rl-course python=3.14.6 pip`으로 환경을 만든다. week9에서 `rl-course`를 이미 만들었다면 같은 환경을 사용한다. 위의 `conda activate base` 대신 `conda activate rl-course`를 실행하고, 처음 한 번 `python -m pip install -r requirements.txt`로 의존성을 설치한다.
 
 - `experiment.py`: 신경망·GridWorld·DQN·실험 행렬·모델 선택. `evaluate.py`: 저장 모델의 greedy 정책 재평가. `check_results.py`: 환경 규칙·체크포인트·단일 변경 통제 검사.
 - `results/q1|q2/summary.json`: 기준·후보·모든 시드 결과·조합 검증·최종 선택. 각 설정 해시 폴더에 시드별 JSON·NPZ 저장. 완료한 실험은 캐시 재사용. 완전 재실험은 results를 다른 폴더로 옮긴 뒤 실행.

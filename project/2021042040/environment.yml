@@ -1,0 +1,15 @@
+name: firefighting-2021042040
+channels:
+  - defaults
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - --extra-index-url https://download.pytorch.org/whl/cpu
+      - torch==2.5.1+cpu
+      - gymnasium==1.2.2
+      - mujoco==3.3.7
+      - stable-baselines3==2.7.1
+      - numpy==2.2.6
+      - pandas==2.2.3
+      - matplotlib==3.10.8

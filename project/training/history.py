@@ -128,6 +128,8 @@ class TrainingHistory:
         self.shelf_fields = ()
         if self.shelf:
             self.shelf_fields = LEGACY_SHELF_FIELDS if env_config.get('shelf_version', 1) == 1 else SHELF_FIELDS
+            if env_config.get('mixed_shelf_starts'):
+                self.shelf_fields += ('start_variant',)
         self.transport_fields = TRANSPORT_FIELDS if self.transport else ()
         if self.transport and config.get('unified_near_pickup'):
             self.transport_fields += ('cold_setup',)
@@ -147,9 +149,14 @@ class TrainingHistory:
                 observation_dim=config.get('observation_dim',105 if config.get('curriculum') else 89),
                 action_dim=config.get('action_dim',14),payload_kg=config.get('payload_mass',1.),config=config.copy())
             atomic_json(metadata_path,metadata)
-            root=Path(__file__).resolve().parents[1];manifest=[]
-            files=[*root.glob('simulation/*.py'),*root.glob('training/*.py'),*root.glob('evaluation/*.py'),*root.glob('web/*.py'),
-                   root/'models/dual_reacher.xml',root/'reward.md',root/'additional_study.md',root/'environment.yml',root/'requirements.txt']
+            from project_paths import DOMAINS, ROOT as root, source_files
+
+            manifest=[]
+            files=[*source_files('simulation','training','evaluation','web'),root/'project_paths.py',
+                   root/'models/dual_reacher.xml',root/'docs/reward.md',root/'docs/additional_study.md',
+                   root/'environment.yml',root/'requirements.txt']
+            for domain in DOMAINS:
+                files.extend((root/domain/'models').glob('*.xml'))
             if self.shelf:
                 files.append(root/'models/single_arm_shelf.xml')
             for source in files:
@@ -192,6 +199,7 @@ class TrainingHistory:
         termination = ('success' if info['is_success'] else 'fall' if info.get('fallen') else
                        'wrong_color' if info.get('wrong_color') else
                        'table_drop_timeout' if info.get('table_drop_timeout') else
+                       'pickup_no_progress_timeout' if info.get('pickup_no_progress_timeout') else
                        'terminated' if terminated else 'timeout')
         self.writer.writerow(dict(episode=self.episode_count,env_id=env_id,steps=steps,stage=stage,level=level,
             reward=info['episode_return'],success=int(info['is_success']),

@@ -103,9 +103,27 @@ def slide(
     return s
 
 
+def merge_continuation_lines(sh):
+    # Keep related lines within one paragraph with a soft line break.
+    previous = None
+    for par in list(sh.text_frame.paragraphs):
+        continuation = par._p.find("{http://schemas.openxmlformats.org/drawingml/2006/main}pPr/{http://schemas.openxmlformats.org/drawingml/2006/main}buNone") is not None
+        if continuation and previous is not None:
+            previous._p.append(OxmlElement("a:br"))
+            for node in list(par._p):
+                if node.tag.rsplit("}", 1)[-1] in ("r", "br", "fld"):
+                    previous._p.append(node)
+            previous.space_after = par.space_after
+            par._p.getparent().remove(par._p)
+        else:
+            previous = par
+
+
 def body(title, lines):
     s = slide(3, title)
-    setv(s, "Body", "\n".join("• " + x for x in lines))
+    sh = setv(s, "Body", "\n".join("• " + x for x in lines))
+    if title == "종합 결론":
+        merge_continuation_lines(sh)
     return s
 
 
@@ -239,5 +257,11 @@ s=slide(7,'학습 경과와 독립 평가 분포');image(s,'LeftImageSlot',curve
 pol=SavedPolicy(C/f"results/{S['winner_key']}/actor.npz");fig,axes=plt.subplots(1,2,figsize=(11,4));X,V=np.meshgrid(np.linspace(-1.2,.6,180),np.linspace(-.07,.07,140));probs=pol.probabilities(np.stack([X,V],-1));aa=probs.argmax(-1);im=axes[0].pcolormesh(X,V,aa,cmap=matplotlib.colors.ListedColormap(['#1C50B3','#ddd','#BE1551']),shading='auto',vmin=0,vmax=2);fig.colorbar(im,ax=axes[0],ticks=[0,1,2],label='Most probable action');axes[0].set(xlabel='Position',ylabel='Velocity');tr=np.array(E['episodes'][0]['trajectory']);axes[1].plot(tr[:,0],tr[:,1]);axes[1].scatter(tr[[0,-1],0],tr[[0,-1],1]);axes[1].set(xlabel='Position',ylabel='Velocity');plt.tight_layout();policyfig=savefig(fig,'policy_trajectory')
 s=slide(7,'정책 맵과 첫 평가 에피소드');image(s,'LeftImageSlot',policyfig);sh=next(x for x in s.shapes if x.name=='RightImageSlot');sh.element.getparent().remove(sh.element);pic=s.shapes[-1];pic.left=Pt(27);pic.top=Pt(132);pic.width=Pt(904);pic.height=Pt(329);setv(s,'LeftTitle','확률이 가장 큰 행동의 분포 / 실제 평가 궤적');setv(s,'RightTitle','');setv(s,'Caption','• 정책 맵은 확률 분포의 시각화 · 실제 실행에서는 확률에 따라 행동 선택')
 panel('결과 동영상 · OpenAI Gym 실행',C/'videos/result_poster.png','결과 영상',['독립 평가의 첫 에피소드 전체','OpenAI Gym 기본 렌더러의 화면\n스텝·원래 보상·종료 여부 표시','학습·평가와 같은 확률 정책으로 실행'])
-body('결론과 해석의 범위',[f"선택 정책 독립 평가 평균: {test['mean']:.3f}",f"독립 평가 도달률: {test['success']*100:.3f}%",'강의의 1-step TD · 매 스텝 갱신 방식으로 비교','실행한 후보 중 선택한 결과 · 전역 최적을 뜻하지 않음'])
+body('종합 결론',[
+ f"OpenAI Gym·강의 1-step Actor-Critic으로 {len(S['configs'])}개 설정 비교\n기본 최고 {basic_best['validation']['mean']:.3f} → 최종 검증 {win['validation']['mean']:.3f} · 평균 보상 {win['validation']['mean']-basic_best['validation']['mean']:.3f} 개선",
+ f"최종 선택: γ {S['winner']['gamma']:.3f} · 노드 {S['winner']['width']} · 속도 배율 {S['winner']['velocity_scale']:.3f}\nActor/Critic 학습률 {S['winner']['actor_lr']*1000:.3f}/{S['winner']['critic_lr']*1000:.3f} ×10⁻³ · Adam β₁ {S['winner']['beta1']:.3f}",
+ f"독립 평가 100회: 도달률 {test['success']*100:.3f}% · 평균 {test['mean']:.3f} · 표준편차 {test['std']:.3f}\n목표까지 평균 {-test['mean']:.3f}스텝 · 확률 정책에서도 일관된 도달 확인",
+ '학습량·모델 크기·할인율 증가가 항상 성능 개선으로 이어지지는 않음\n같은 Critic 학습률도 입력·노드 조건에 따라 결과가 달라짐',
+ '왕복 가속으로 목표 도달 · 이번 후보 범위에서 검증된 최선의 정책'
+])
 p.save(O/'RL_week11.pptx');(D/'report_data.json').write_text(json.dumps(dict(groups=RECORDS,base=base,winner=win,combination=combo),ensure_ascii=False,indent=2));(D/'slide_titles.json').write_text(json.dumps([next((sh.text for sh in sl.shapes if sh.name in ['Title','CoverTitle']),'') for sl in p.slides],ensure_ascii=False,indent=2));print('Saved',len(p.slides),'slides')

@@ -6,17 +6,18 @@
 
 ```bash
 cd ~/Reinforcement_Learning_class/week9
-.env/bin/python train_final.py --seed 0  # 최종 모델 새 학습·결과 출력
-.env/bin/python controlled_experiment.py # 파라미터 한 조건씩 변경 + 조합 재검증
-.env/bin/python plot_controlled.py       # 조건별 정답/예측 함수 비교
-.env/bin/python visualize_v4.py          # 최종·기준 모델 시각화
-.env/bin/python analyze_results_v4.py    # 구간·극값·시드 분석
-.env/bin/python check_results.py         # 조건 통제·모델 수치·자동미분 검증
+conda activate base
+python train_final.py --seed 0  # 최종 모델 새 학습·결과 출력
+python controlled_experiment.py # 파라미터 한 조건씩 변경 + 조합 재검증
+python plot_controlled.py       # 조건별 정답/예측 함수 비교
+python visualize_v4.py          # 최종·기준 모델 시각화
+python analyze_results_v4.py    # 구간·극값·시드 분석
+python check_results.py         # 조건 통제·모델 수치·자동미분 검증
 ```
 
 이미 완료한 조건은 설정 해시별 캐시를 재사용한다. 새로 실행하려면 `results`를 다른 곳에 옮기고 먼저 `experiment.py`(1차 탐색), 다음 `controlled_experiment.py`를 실행한다. 실제 추가 실험은 CPU 프로세스 3개에서 수행한다.
 
-`.env`는 시스템 패키지를 읽는 별도 가상환경이다. 다른 PC에서는 `python3 -m venv .env` 후 `.env/bin/python -m pip install -r requirements.txt`로 환경을 구성한다. DeZero는 `vendor/deep-learning-from-scratch-3/dezero`에서 직접 import하며 원본 라이선스와 버전은 vendor·environment.json에 보존했다. PyPI 연결이 불가해 공식 소스를 받아 사용했으며 자동미분과 전체 학습을 검증했다.
+다른 PC에서는 `conda create -n rl-course python=3.14.6 pip`으로 환경을 만든다. 위의 `conda activate base` 대신 `conda activate rl-course`를 실행하고, 처음 한 번 `python -m pip install -r requirements.txt`로 의존성을 설치한다. 실험 코드는 `vendor/deep-learning-from-scratch-3/dezero`에서 DeZero를 직접 import하며 원본 라이선스와 버전은 vendor·environment.json에 보존했다. PyPI 연결이 불가해 공식 소스를 받아 사용했으며 자동미분과 전체 학습을 검증했다.
 
 ## 데이터와 평가
 

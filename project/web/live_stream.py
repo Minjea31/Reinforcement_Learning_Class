@@ -11,6 +11,8 @@ class FrameHub:
     def __init__(self):
         self.condition=threading.Condition();self.jpeg=None;self.sequence=0;self.readers=0;self.closed=False
         self.scene=None
+        self.fire_scene=None
+        self.fire_requested_at=0.
 
     def publish(self,jpeg):
         with self.condition:
@@ -21,6 +23,11 @@ class FrameHub:
 
     def update_scene(self,state,steps,captured_at,capture_mode='live'):
         with self.condition:self.scene=(state,steps,captured_at,capture_mode)
+
+    def update_fire_scene(self, scene):
+        body = json.dumps(scene,separators=(',',':')).encode()
+        with self.condition:
+            self.fire_scene=body
 
 
 def start_stream(port,token,hub):
@@ -34,6 +41,17 @@ def start_stream(port,token,hub):
             if path=='/health':
                 with hub.condition:body=json.dumps(dict(sequence=hub.sequence,readers=hub.readers)).encode()
                 self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
+            if path=='/fire-scene':
+                with hub.condition:
+                    body=hub.fire_scene
+                    hub.fire_requested_at=time.monotonic()
+                self.send_response(200 if body else 404)
+                self.send_header('Content-Type','application/json')
+                self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length',str(len(body) if body else 0))
+                self.end_headers()
+                if body:self.wfile.write(body)
+                return
             if path=='/scene':
                 with hub.condition:scene=hub.scene
                 if scene is None:
@@ -69,6 +87,7 @@ def start_stream(port,token,hub):
             except (BrokenPipeError,ConnectionError,TimeoutError,OSError):pass
             finally:
                 with hub.condition:hub.readers-=1
+
     server=ThreadingHTTPServer(('127.0.0.1',port),Handler);server.daemon_threads=True
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     return server

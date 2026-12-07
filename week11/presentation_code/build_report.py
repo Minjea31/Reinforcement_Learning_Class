@@ -118,7 +118,11 @@ table(['변경 항목','후보값','평균 보상','표준편차','도달률'],[
 heading('최종 선택과 독립 평가')
 text('선택 설정: '+changes(S['winner'])+'. 전체 후보와 두 조합을 검증 평균으로 비교해 선택했고, 독립 평가 점수로 다시 선택하지 않았다.',10)
 table(['평가 항목','결과'],[['검증 평균 / 도달률',f"{win['validation']['mean']:.3f} / {win['validation']['success']*100:.3f}%"],['독립 평균 / 표준편차',f"{test['mean']:.3f} / {test['std']:.3f}"],['독립 도달률 / 평균 스텝',f"{test['success']*100:.3f}% / {-test['mean']:.3f}"],['최소 / 최대 보상',f"{min(test['returns']):.3f} / {max(test['returns']):.3f}"]],[220,279],rowheight=27)
-text('실행한 후보 안에서의 결과이며 전역 최적을 증명한 것은 아니다. 목표 미도달은 200스텝 제한의 −200.000점으로 기록했다.',10)
+heading('종합 결론')
+basic_best=max([r for r in S['results'] if any(r['config']==dict(S['base'],**{name:value}) for name,values in S['sweeps'].items() for value in values)],key=lambda r:(r['validation']['mean'],-r['validation']['std']))
+text(f"성과와 최종 선택 · 강의의 매 스텝 1-step Actor-Critic으로 {len(S['configs'])}개 설정을 비교했다. 기본 최고 검증 보상 {basic_best['validation']['mean']:.3f}에서 최종 {win['validation']['mean']:.3f}로 {win['validation']['mean']-basic_best['validation']['mean']:.3f} 개선됐다. 할인율 {S['winner']['gamma']:.3f}·노드 {S['winner']['width']}·속도 배율 {S['winner']['velocity_scale']:.3f}을 선택했다.",10)
+text('조정의 의미 · 학습량이나 층수를 늘려도 기본 조건의 실패는 해결되지 않았다. Critic 학습률의 우수값도 기본·추가 탐색에서 달라져, 갱신 크기와 입력·모델 조건을 함께 검토해야 함을 확인했다.',10)
+text(f"최종 판단 · 독립 평가 100회에서 평균 {test['mean']:.3f}·표준편차 {test['std']:.3f}·도달률 {test['success']*100:.3f}%였다. 속도 방향에 맞춘 왕복 가속으로 평균 {-test['mean']:.3f}스텝에 도달했다. 이는 이번 후보 범위에서 확인한 최선의 결과이다.",10)
 
 page('정책 동작과 결과 동영상')
 heading('6. 확률 정책의 동작')

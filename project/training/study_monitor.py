@@ -19,6 +19,9 @@ class StudyMonitor(BaseCallback):
         super().__init__();self.journal=journal;self.raw=raw;self.live=live;self.config=config;self.stopping=stopping
         self.pending=[];self.started=time.monotonic();self.initial_steps=None;self.last_log=None
         self.action_near_limit=0;self.action_values=0
+        self.cpu_fraction = config.get('cpu_fraction', 1.)
+        self.pace_steps = 0
+        self.wall_sample, self.cpu_sample = self.started, time.process_time()
         path=journal.run/'metrics.csv'
         if path.exists() and path.stat().st_size:
             with path.open(newline='') as old:
@@ -33,6 +36,18 @@ class StudyMonitor(BaseCallback):
 
     def _on_training_start(self):
         if self.initial_steps is None:self.initial_steps=self.model.num_timesteps
+
+    def _pace(self):
+        if self.cpu_fraction == 1.:
+            return
+        self.pace_steps += 1
+        if self.pace_steps % 32:
+            return
+        wall, cpu = time.monotonic(), time.process_time()
+        delay = (cpu - self.cpu_sample) / self.cpu_fraction - (wall - self.wall_sample)
+        if delay > 0.:
+            time.sleep(delay)
+        self.wall_sample, self.cpu_sample = time.monotonic(), cpu
 
     def metrics(self,info):
         env=self.raw.unwrapped;c=self.config
@@ -59,6 +74,7 @@ class StudyMonitor(BaseCallback):
         next_frame = 0.
 
         def publish(env, info, episode, total):
+            self._pace()
             nonlocal next_frame
             now = time.monotonic()
             if now >= next_frame and self.live.ready():
@@ -101,6 +117,7 @@ class StudyMonitor(BaseCallback):
         self.writer.writerow(row);self.stream.flush();self.journal.update(row)
 
     def _on_step(self):
+        self._pace()
         info=self.locals['infos'][0]
         actions=self.locals['actions']
         self.action_near_limit+=int((abs(actions)>=.98).sum());self.action_values+=actions.size

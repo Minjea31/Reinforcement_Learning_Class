@@ -1,0 +1,286 @@
+{
+  "steps": 2097152,
+  "models": {
+    "a2c": {
+      "success": 77.5,
+      "water_hit_rate": 46.59239188736436,
+      "mean_water_hit": 4.188464978096928,
+      "fps": {
+        "median": 125.88147647058169,
+        "chunks": 1984,
+        "validation_bounds": [
+          131072,
+          4194304
+        ]
+      },
+      "episodes": 40,
+      "timeouts": 9,
+      "domain_success": {
+        "open_intact": 9,
+        "open_damaged": 6,
+        "obstacles_intact": 8,
+        "obstacles_damaged": 8
+      },
+      "target_step": null
+    },
+    "ppo": {
+      "success": 80.0,
+      "water_hit_rate": 52.56381412652708,
+      "mean_water_hit": 4.098336962924016,
+      "fps": {
+        "median": 123.03797173672643,
+        "chunks": 2048,
+        "validation_bounds": [
+          131072,
+          4325376
+        ]
+      },
+      "episodes": 40,
+      "timeouts": 8,
+      "domain_success": {
+        "open_intact": 9,
+        "open_damaged": 9,
+        "obstacles_intact": 7,
+        "obstacles_damaged": 7
+      },
+      "target_step": 2097152
+    },
+    "sac": {
+      "success": 0,
+      "water_hit_rate": 42.319516002848495,
+      "mean_water_hit": 1.3552513061666747,
+      "fps": {
+        "median": 72.42646522774052,
+        "chunks": 1152,
+        "validation_bounds": [
+          65536,
+          2424832
+        ]
+      },
+      "episodes": 40,
+      "timeouts": 40,
+      "domain_success": {},
+      "target_step": null
+    }
+  },
+  "regime": "curriculum",
+  "architecture": "128x2",
+  "fps_window": [
+    "2026-12-05T22:34:34.346130+09:00",
+    "2026-12-06T11:07:05.249114+09:00"
+  ],
+  "colors": {
+    "a2c": "#177F70",
+    "ppo": "#1C50B3",
+    "sac": "#AA5141"
+  },
+  "performance_axis_breaks": {
+    "left": [
+      5,
+      75
+    ],
+    "right": [
+      5,
+      40
+    ]
+  },
+  "learning_medians": {
+    "a2c": [
+      2.5,
+      7.5,
+      25.0,
+      17.5,
+      7.5,
+      12.5,
+      32.5,
+      37.5,
+      55.00000000000001,
+      52.5
+    ],
+    "ppo": [
+      20.0,
+      32.5,
+      32.5,
+      47.5,
+      67.5,
+      82.5,
+      77.5,
+      75.0,
+      80.0,
+      77.5
+    ],
+    "sac": [
+      0.0,
+      0.0,
+      12.5,
+      20.0,
+      20.0,
+      7.5,
+      12.5,
+      5.0,
+      0.0,
+      0.0
+    ]
+  },
+  "sac_diagnostics": {
+    "spray_blocked": 39,
+    "first_fire": 4,
+    "rail_attempt_episodes": 3,
+    "rail_attempt_range": [
+      13,
+      286
+    ]
+  },
+  "curricula": {
+    "steps": 9961472,
+    "episodes": 40,
+    "rows": [
+      {
+        "model": "PPO 128 × 2",
+        "unified": {
+          "target": null,
+          "success": 77.5,
+          "water_hit": 51.84398983783518,
+          "water_used": 9.777289416790005
+        },
+        "curriculum": {
+          "target": 2097152,
+          "success": 97.5,
+          "water_hit": 53.00749024429886,
+          "water_used": 7.250989613413813
+        }
+      },
+      {
+        "model": "PPO 64 × 2",
+        "unified": {
+          "target": 2293760,
+          "success": 90.0,
+          "water_hit": 53.95358301415882,
+          "water_used": 7.404264728665353
+        },
+        "curriculum": {
+          "target": 2621440,
+          "success": 92.5,
+          "water_hit": 52.02052185759657,
+          "water_used": 7.228396133780483
+        }
+      },
+      {
+        "model": "A2C 64 × 2",
+        "unified": {
+          "target": 8060928,
+          "success": 95.0,
+          "water_hit": 51.11928962932454,
+          "water_used": 7.1558182665109635
+        },
+        "curriculum": {
+          "target": 3866624,
+          "success": 97.5,
+          "water_hit": 51.15395750669342,
+          "water_used": 6.649469046950344
+        }
+      }
+    ]
+  },
+  "widths": {
+    "comparison_steps": {
+      "ppo": 9961472,
+      "a2c": 3538944
+    },
+    "episodes": 40,
+    "models": {
+      "ppo": {
+        "64": {
+          "curriculum": {
+            "target": 2621440,
+            "success": 92.5,
+            "water_hit": 52.02052185759657,
+            "water_used": 7.228396133780483
+          },
+          "unified": {
+            "target": 2293760,
+            "success": 90.0,
+            "water_hit": 53.95358301415882,
+            "water_used": 7.404264728665353
+          }
+        },
+        "128": {
+          "curriculum": {
+            "target": 2097152,
+            "success": 97.5,
+            "water_hit": 53.00749024429886,
+            "water_used": 7.250989613413813
+          },
+          "unified": {
+            "target": null,
+            "success": 77.5,
+            "water_hit": 51.84398983783518,
+            "water_used": 9.777289416790005
+          }
+        },
+        "256": {
+          "curriculum": {
+            "target": 1966080,
+            "success": 97.5,
+            "water_hit": 52.4705433611692,
+            "water_used": 8.254929326891899
+          },
+          "unified": {
+            "target": null,
+            "success": 55.00000000000001,
+            "water_hit": 58.72444207113771,
+            "water_used": 8.809845315098762
+          }
+        }
+      },
+      "a2c": {
+        "64": {
+          "curriculum": {
+            "success": 50.0,
+            "water_hit": 39.09749480244052,
+            "water_used": 8.012893788456918
+          },
+          "unified": {
+            "success": 7.5,
+            "water_hit": 36.48087894134095,
+            "water_used": 5.42887058901787
+          }
+        },
+        "128": {
+          "curriculum": {
+            "success": 100,
+            "water_hit": 52.23947299446835,
+            "water_used": 7.748181476712226
+          },
+          "unified": {
+            "success": 0,
+            "water_hit": 29.1188990566425,
+            "water_used": 1.0043089238405227
+          }
+        },
+        "256": {
+          "curriculum": {
+            "success": 87.5,
+            "water_hit": 50.165780906713934,
+            "water_used": 7.517779484867983
+          },
+          "unified": {
+            "success": 0,
+            "water_hit": 24.587666127443285,
+            "water_used": 0.008907666921615664
+          }
+        }
+      }
+    },
+    "axis_breaks": [
+      [
+        10,
+        50
+      ],
+      [
+        60,
+        75
+      ]
+    ]
+  }
+}

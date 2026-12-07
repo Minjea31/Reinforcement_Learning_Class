@@ -1,0 +1,83 @@
+<mujoco model="ceiling firefighting arm">
+  <compiler angle="radian"/>
+  <option timestep=".005" gravity="0 0 -9.81"/>
+  <visual>
+    <global offwidth="800" offheight="500"/>
+    <headlight ambient=".48 .46 .43" diffuse=".85 .82 .78"/>
+  </visual>
+  <asset>
+    <texture name="floor_grid" type="2d" builtin="checker" rgb1=".17 .22 .27" rgb2=".23 .29 .34" width="256" height="256"/>
+    <material name="floor" texture="floor_grid" texrepeat="8 6"/>
+  </asset>
+  <default>
+    <joint damping=".28" armature=".025"/>
+    <geom contype="0" conaffinity="0"/>
+    <default class="arm">
+      <geom contype="4" conaffinity="2"/>
+    </default>
+    <default class="boundary">
+      <geom contype="2" conaffinity="4" rgba="0 0 0 0"/>
+    </default>
+  </default>
+  <worldbody>
+    <light pos="0 0 5" dir="0 0 -1"/>
+    <geom type="plane" size="5 4 .1" material="floor"/>
+    <geom type="box" pos="0 4 .18" size="5 .035 .18" rgba=".39 .46 .51 1"/>
+    <geom type="box" pos="0 -4 .18" size="5 .035 .18" rgba=".39 .46 .51 1"/>
+    <geom type="box" pos="5 0 .18" size=".035 4 .18" rgba=".39 .46 .51 1"/>
+    <geom type="box" pos="-5 0 .18" size=".035 4 .18" rgba=".39 .46 .51 1"/>
+    <geom class="boundary" type="box" pos="0 0 3.3" size="5.08 4.08 .08"/>
+    <geom class="boundary" type="box" pos="5.06 0 1.6" size=".06 4.1 1.7"/>
+    <geom class="boundary" type="box" pos="-5.06 0 1.6" size=".06 4.1 1.7"/>
+    <geom class="boundary" type="box" pos="0 4.06 1.6" size="5.1 .06 1.7"/>
+    <geom class="boundary" type="box" pos="0 -4.06 1.6" size="5.1 .06 1.7"/>
+    <geom type="box" pos="0 -2.65 3.2" size="4.58 .052 .052" rgba=".67 .73 .79 1"/>
+    <geom type="box" pos="0 0 3.2" size="4.58 .052 .052" rgba=".67 .73 .79 1"/>
+    <geom type="box" pos="0 2.65 3.2" size="4.58 .052 .052" rgba=".67 .73 .79 1"/>
+    <geom type="box" pos="-3.2 0 3.2" size=".052 3.58 .052" rgba=".67 .73 .79 1"/>
+    <geom type="box" pos="0 0 3.2" size=".052 3.58 .052" rgba=".67 .73 .79 1"/>
+    <geom type="box" pos="3.2 0 3.2" size=".052 3.58 .052" rgba=".67 .73 .79 1"/>
+    <body name="carriage" mocap="true" pos="0 0 3.16">
+      <geom type="box" size=".13 .13 .06" rgba=".96 .64 .16 1"/>
+      <body name="shoulder_x_frame" pos="0 0 -.11">
+        <joint name="shoulder_x" type="hinge" axis="1 0 0" range="-.95 .95"/>
+        <geom type="sphere" size=".09" mass=".3" rgba=".2 .56 .79 1"/>
+        <body name="shoulder_y_frame">
+          <joint name="shoulder_y" type="hinge" axis="0 1 0" range="-.95 .95"/>
+          <geom type="sphere" size=".06" mass=".23" rgba=".6 .77 .88 1"/>
+          <body name="upper_link">
+            <joint name="shoulder_roll" type="hinge" axis="0 0 1" range="-3.141593 3.141593"/>
+            <geom class="arm" type="capsule" fromto="0 0 -.07 0 0 -.54" size=".054" mass=".72" rgba=".12 .48 .73 1"/>
+            <geom type="box" pos="0 -.045 -.29" size=".036 .017 .18" mass=".055" rgba=".38 .71 .89 1"/>
+            <body name="elbow_x_frame" pos="0 0 -.57">
+              <joint name="elbow_x" type="hinge" axis="1 0 0" range="-1.05 1.05"/>
+              <geom class="arm" type="sphere" size=".077" mass=".22" rgba=".91 .59 .19 1"/>
+              <body name="elbow_y_frame">
+                <joint name="elbow_y" type="hinge" axis="0 1 0" range="-1.05 1.05"/>
+                <geom type="sphere" size=".054" mass=".16" rgba=".6 .77 .88 1"/>
+                <body name="lower_link">
+                  <joint name="elbow_roll" type="hinge" axis="0 0 1" range="-3.141593 3.141593"/>
+                  <geom class="arm" type="capsule" fromto="0 0 -.067 0 0 -.42" size=".037" mass=".4" rgba=".24 .58 .77 1"/>
+                  <geom class="arm" type="box" pos="0 0 -.47" size=".077 .032 .036" mass=".11" rgba=".96 .64 .16 1"/>
+                  <geom type="box" pos="0 0 -.506" size=".057 .018 .007" mass=".025" rgba=".12 .2 .29 1"/>
+                  <site name="nozzle_tip" pos="0 0 -.514" size=".009" rgba=".48 .84 1 1"/>
+                </body>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="partition" mocap="true" pos="-20 -20 1.5175">
+      <geom name="partition_face" class="boundary" type="box" size=".115 1.57 1.5175" rgba=".64 .45 .29 1"/>
+    </body>
+  </worldbody>
+  <actuator>
+    <position joint="shoulder_x" kp="100" kv="12" ctrlrange="-.95 .95"/>
+    <position joint="shoulder_y" kp="100" kv="12" ctrlrange="-.95 .95"/>
+    <position joint="shoulder_roll" kp="32" kv="4" ctrlrange="-3.141593 3.141593"/>
+    <position joint="elbow_x" kp="40" kv="4" ctrlrange="-1.05 1.05"/>
+    <position joint="elbow_y" kp="40" kv="4" ctrlrange="-1.05 1.05"/>
+    <position joint="elbow_roll" kp="24" kv="2.5" ctrlrange="-3.141593 3.141593"/>
+  </actuator>
+</mujoco>

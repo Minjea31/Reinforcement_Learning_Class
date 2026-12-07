@@ -15,6 +15,35 @@ from training.history import atomic_json
 
 
 RESUME_STATE = 'rollout_state.pkl'
+INPUT_WEIGHTS = ('mlp_extractor.policy_net.0.weight', 'mlp_extractor.value_net.0.weight')
+
+
+def expand_ppo_inputs(model, normalizer):
+    """Preserve the pretrained policy and Adam state when adding observations."""
+    before = model.observation_space.shape[0]
+    width = normalizer.observation_space.shape[0] - before
+    if width <= 0:
+        raise ValueError('Expected additional PPO observation channels')
+    parameters = model.get_parameters()
+    optimizer = parameters['policy.optimizer']
+    saved_ids = {id(param): index for group, saved in zip(model.policy.optimizer.param_groups,
+                                                         optimizer['param_groups'], strict=True)
+                 for param, index in zip(group['params'], saved['params'], strict=True)}
+    for name in INPUT_WEIGHTS:
+        weight = model.policy.get_parameter(name)
+        if weight.shape[1] != before:
+            raise ValueError('The source policy does not use the expected observations')
+        # Zero columns preserve the original actions and values until PPO updates them.
+        parameters['policy'][name] = torch.nn.functional.pad(weight.detach(), (0, width))
+        state = optimizer['state'].get(saved_ids[id(weight)], {})
+        for key, value in state.items():
+            if torch.is_tensor(value) and value.shape == weight.shape:
+                state[key] = torch.nn.functional.pad(value, (0, width))
+    model.observation_space = normalizer.observation_space
+    model.set_env(normalizer)
+    model._last_original_obs = None
+    model._setup_model()
+    model.set_parameters(parameters)
 
 
 def sync_directory(path):

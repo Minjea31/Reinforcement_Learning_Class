@@ -4,6 +4,14 @@
 - **학습** — PyTorch 기반 PPO·A2C·SAC 비교
 - **과제** — 양팔 협동 운반, 단일 팔 책장 분류, 천장 레일 로봇 화재 진압
 
+| 폴더 | 내용 |
+| --- | --- |
+| [dual_arm](dual_arm/) | 양팔 협동 운반 |
+| [shelf](shelf/) | 단일 팔 책장 분류 |
+| [firefighting](firefighting/) | 천장 레일 로봇 화재 진압 |
+
+각 과제 폴더에 시뮬레이션, 학습·평가 코드, 모델 XML, 실행 스크립트와 실험 문서를 모았습니다. 공통 코드와 테스트는 기존 패키지와 `tests/`에서 관리합니다.
+
 ## 양팔 협동 운반
 
 - **목표** — 무작위 출발점의 1kg 물체를 목표 위치에 안정적으로 내려놓기
@@ -42,23 +50,41 @@
 - **로컬 시뮬레이션** — 그래픽 데스크톱에서 과제별 실행
 
   ```bash
-  ./run_simulator.sh
-  ./run_shelf_simulator.sh
+  ./dual_arm/scripts/run_simulator.sh
+  ./shelf/scripts/run_shelf_simulator.sh
   ```
 
-- **양팔 단계별 학습** — `./start_three_models.sh --no-web`
+- **양팔 단계별 학습** — `./dual_arm/scripts/start_three_models.sh --no-web`
 - **양팔 전체 운반 학습** — 물리·보상 검증 후 단기 학습을 실행하고, 결과를 확인한 뒤 장기 학습을 이어서 실행
 
   ```bash
-  ./start_unified_study.sh --verify
-  ./start_unified_study.sh --no-web
-  ./start_unified_study.sh --full --unlimited --no-web
+  ./dual_arm/scripts/start_unified_study.sh --verify
+  ./dual_arm/scripts/start_unified_study.sh --no-web
+  ./dual_arm/scripts/start_unified_study.sh --full --unlimited --no-web
   ```
 
-- **책장 단계별·전체 배치 학습** — `./start_shelf_study.sh --mode both --unlimited --physics-backend cpu --no-web`
+- **책장 단계별·전체 배치 학습** — `./shelf/scripts/start_shelf_study.sh --mode both --unlimited --physics-backend cpu --no-web`
+- **소방 어블레이션 24개** — `./firefighting/scripts/start_fire_ablation.sh`
+
+### 소방 로컬 시연
+
+`project/` 폴더에서 실행합니다. 3D 화면에 필요한 JavaScript 의존성을 처음 설치할 때는 `npm ci --prefix replay_site`를 실행합니다.
+
+```bash
+conda activate dual-reacher
+python -m firefighting.simulation.fire_playground --port 8780
+```
+
+1. 브라우저에서 [로컬 시연 화면](http://127.0.0.1:8780/)을 엽니다.
+2. 창고 바닥을 클릭해 불을 한 곳 이상 배치한 뒤 **진압 시작**을 누릅니다.
+3. **새 장애물 배치**로 다른 창고 배치를 만들 수 있습니다. 서버를 종료하려면 실행한 터미널에서 `Ctrl+C`를 누릅니다.
+
+기본 정책은 **최종 선정 · A2C 전체 배치 128×3**이며, 시작할 때 **9,633,792스텝**의 `best` 체크포인트를 불러옵니다. 체크포인트 폴더에 `model.zip`, `normalization.pkl`, `metadata.json`이 있어야 합니다. [시연 코드](firefighting/simulation/fire_playground.py) · [체크포인트 폴더](runs/experiments/fire_ablation_next_fire_seed41/a2c/128x3/unified/best/)
+
+`--port`를 생략하면 기본 포트는 `8779`입니다. 이미 사용 중인 포트 대신 다른 번호를 지정한 경우 브라우저 주소에도 같은 번호를 사용합니다.
 
 ## 결과와 참고 자료
 
 - **웹 대시보드** — 모델별 학습 진행도와 저장한 평가 결과 [기존 실험](https://dual-reacher-best-replay.lunarknoll21.chatgpt.site/) · [소방 어블레이션 24개](https://dual-reacher-best-replay.lunarknoll21.chatgpt.site/fire-ablation.html)
 - **로컬 결과** — `runs/`에 체크포인트·에피소드·업데이트 기록 저장, 소방 실험은 `runs/experiments/fire_ablation_seed41/`의 모델별 `reports/`에 PNG·SVG·CSV 저장
-- **관련 문서** — [보상 함수](reward.md) · [추가 연구](additional_study.md) · [종료 실험 기록](stopped_training_archive.md)
+- **관련 문서** — [보상 함수](docs/reward.md) · [추가 연구](docs/additional_study.md) · [종료 실험 기록](docs/stopped_training_archive.md)

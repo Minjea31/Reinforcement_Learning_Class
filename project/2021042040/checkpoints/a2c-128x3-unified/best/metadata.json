@@ -1,0 +1,39 @@
+{
+  "format": "stable_baselines3",
+  "steps": 9633792,
+  "next_reset_seed": 37140,
+  "config": {
+    "algorithm": "a2c",
+    "seed": 41,
+    "architecture": "128x3",
+    "hidden_sizes": [
+      128,
+      128,
+      128
+    ],
+    "regime": "unified",
+    "task_mode": "fire_ablation",
+    "env_config": {
+      "env_id": "WarehouseTransitionAblation",
+      "reward_version": "warehouse_wide_fire_transition_v1",
+      "rail_grid": 3,
+      "gap_width_m": 1.4,
+      "max_breaks": 3
+    },
+    "steps": null,
+    "eval_every": 65536,
+    "eval_per_domain": 10,
+    "train_device": "cpu"
+  },
+  "env_config": {
+    "env_id": "WarehouseTransitionAblation",
+    "reward_version": "warehouse_wide_fire_transition_v1",
+    "rail_grid": 3,
+    "gap_width_m": 1.4,
+    "max_breaks": 3
+  },
+  "files": {
+    "model.zip": "8cf83ba19e406061c2e45180e4fc8dc1ed9816cfcedd5b4a215e74e0601b5ede",
+    "normalization.pkl": "300de0440a056aed0346f7c43732842011cf6ea5e32dec71bcf496bc45fddef0"
+  }
+}

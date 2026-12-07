@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 import time
 from urllib import error, request
 
@@ -28,6 +29,30 @@ class SetupError(RuntimeError):
 class NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
+
+
+def site_json_response(req, timeout):
+    try:
+        with request.build_opener(NoRedirect()).open(req, timeout=timeout) as response:
+            return json.load(response)
+    except error.HTTPError as exc:
+        curl = shutil.which('curl')
+        if not curl or exc.code != 403 or b'error code: 1010' not in exc.read(256):
+            raise
+        # Use the same URL and credentials with the standard curl client.
+        headers = ''.join('header = ' + json.dumps(f'{key}: {value}') + '\n' for key, value in req.headers.items()
+                          if req.data is not None or key.lower() != 'content-type')
+        cmd = [curl, '--silent', '--show-error', '--fail', '--max-time', str(timeout),
+               '--config', '-', '--request', req.get_method()]
+        with NamedTemporaryFile() as body:
+            if req.data is not None:
+                body.write(req.data)
+                body.flush()
+                cmd.extend(('--data-binary', '@' + body.name))
+            completed = subprocess.run([*cmd, req.full_url], input=headers, text=True, capture_output=True)
+        if completed.returncode:
+            raise OSError(f'Site request retry failed (curl exit {completed.returncode})') from exc
+        return json.loads(completed.stdout)
 
 
 def desktop_keyring():
@@ -176,7 +201,7 @@ def reconnect(folder, configure=False):
     run = snapshot.get('run_name', 'stage1_1kg')
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,99}', run) or not (ROOT/'runs'/run/'latest.pt').exists():
         run = 'stage1_1kg'
-    print(f'학습 재개: ./run_web_training.sh --run-dir runs/{run} '
+    print(f'학습 재개: ./dual_arm/scripts/run_web_training.sh --run-dir runs/{run} '
           f'--connection-dir runtime/web_connection --resume runs/{run}/latest.pt --device cuda --viewer')
     return pid
 

@@ -1,0 +1,1 @@
+firefighting/scripts/start_fire_training.sh

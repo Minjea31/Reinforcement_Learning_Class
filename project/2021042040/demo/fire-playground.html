@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>소방 모델 시연</title>
+ <link rel="stylesheet" href="style.css">
+ <link rel="stylesheet" href="live.css">
+ <link rel="stylesheet" href="fire-playground.css">
+ <script type="module" src="fire-playground.js"></script>
+</head>
+<body>
+<main class="playground">
+ <header class="playground-header">
+  <div><h1>소방 모델 시연</h1><p>창고 바닥을 눌러 불을 놓고 진압 과정을 보세요.</p></div>
+  <p class="playground-policy">최종 선정 · A2C 전체 배치 128×3</p>
+ </header>
+ <div class="live-frame-wrap" id="scene" aria-label="창고 3D 화면"></div>
+ <div class="playground-toolbar fire-camera-controls">
+  <button type="button" id="layout">새 장애물 배치</button>
+  <button type="button" id="undo" disabled>마지막 불 지우기</button>
+  <button type="button" id="start" disabled>진압 시작</button>
+  <button type="button" id="pause" disabled>일시정지</button>
+  <button type="button" id="camera">시점 초기화</button>
+ </div>
+ <dl class="playground-data">
+  <div><dt>화재</dt><dd id="fires">—</dd></div>
+  <div><dt>장애물</dt><dd id="obstacles">—</dd></div>
+  <div><dt>남은 물</dt><dd id="water">—</dd></div>
+  <div><dt>체크포인트</dt><dd id="checkpoint">—</dd></div>
+ </dl>
+ <p id="status" role="status" class="muted">시뮬레이터 연결 중</p>
+ <p class="muted">클릭으로 불 배치 · 드래그로 회전 · 휠 또는 두 손가락으로 확대</p>
+</main>
+</body>
+</html>

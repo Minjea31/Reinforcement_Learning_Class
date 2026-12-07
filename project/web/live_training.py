@@ -8,6 +8,12 @@ import time
 
 def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None,scene='dual'):
     os.environ.setdefault('LP_NUM_THREADS','2')
+    if scene.startswith('fire'):
+        try:
+            os.nice(max(0, 19 - os.nice(0)))
+            os.sched_setscheduler(0, os.SCHED_BATCH, os.sched_param(0))
+        except (AttributeError, OSError):
+            pass
     import base64,io,json,signal,threading
     from urllib import request,error
     import mujoco
@@ -28,6 +34,32 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None,sce
                             shelf_extra_height=config.get('shelf_extra_height',0.))
         shelf_camera(env.model,camera)
         scene_option=shelf_scene_options()
+    elif scene in ('fire','fire-factory','fire-warehouse','fire-warehouse-route','fire-warehouse-damaged-rails'):
+        if scene=='fire-warehouse-damaged-rails':
+            from simulation.fire_warehouse_damaged_rails import (
+                RECOVERY_ENV_ID, WIDE_ENV_ID, WarehouseDamagedRailsEnv,
+                WarehouseWideDamagedRailsEnv, WarehouseWideRailRecoveryEnv,
+            )
+            from simulation.fire_warehouse_transition import ENV_ID as TRANSITION_ENV_ID, WarehouseWideFireTransitionEnv
+            from simulation.fire_warehouse_rail_escape import ENV_ID as ESCAPE_ENV_ID, WarehouseWideFireRailEscapeEnv
+            config=json.loads((run_path/'config.json').read_text())['env_config']
+            environments={WIDE_ENV_ID:WarehouseWideDamagedRailsEnv,RECOVERY_ENV_ID:WarehouseWideRailRecoveryEnv,
+                          TRANSITION_ENV_ID:WarehouseWideFireTransitionEnv,ESCAPE_ENV_ID:WarehouseWideFireRailEscapeEnv}
+            environment=environments.get(config['env_id'],WarehouseDamagedRailsEnv)
+            env=environment()
+        elif scene=='fire-warehouse-route':
+            from simulation.fire_warehouse_route import WarehouseRouteFireEnv
+            env=WarehouseRouteFireEnv()
+        elif scene=='fire-warehouse':
+            from simulation.fire_warehouse import WarehouseFireEnv
+            env=WarehouseFireEnv()
+        elif scene=='fire-factory':
+            from simulation.fire_factory import FactoryFireRetargetEnv
+            env=FactoryFireRetargetEnv()
+        else:
+            from simulation.fire_suppression import CeilingFireNozzle
+            env=CeilingFireNozzle()
+        camera=env.camera
     else:
         env=DualReacherEnv()
         camera.lookat[:]=[0,0,.78];camera.distance,camera.azimuth,camera.elevation=2.45,90,-40
@@ -77,15 +109,22 @@ def _publisher(messages,origin,token,run_dir,stream_port=0,stream_token=None,sce
                     with guard:metrics.update(item['metrics'])
                     if item.get('state') is not None:
                         state=item['state'];captured_at=item['captured_at'];frame_steps=item['metrics']['steps']
-                        if server:hub.update_scene(state,frame_steps,captured_at,item['metrics'].get('capture_mode','live'))
+                        if server and not scene.startswith('fire'):
+                            hub.update_scene(state,frame_steps,captured_at,item['metrics'].get('capture_mode','live'))
             except queue.Empty:pass
             now=time.monotonic()
             if state is not None and now>=next_render:
                 env.set_state(state);renderer.update_scene(env.data,camera=camera,scene_option=scene_option)
+                if scene.startswith('fire'):
+                    env.draw(renderer.scene)
+                    fire_scene=dict(env.view_scene(),steps=frame_steps,captured_at=captured_at)
+                    with guard:metrics['fire_scene']=fire_scene
+                    if server:hub.update_fire_scene(fire_scene)
                 output=io.BytesIO();Image.fromarray(renderer.render()).save(output,format='JPEG',quality=72)
                 with guard:metrics.update(frame_at=captured_at,frame_steps=frame_steps)
                 hub.publish(output.getvalue());state=None
-                with hub.condition:readers=hub.readers
+                with hub.condition:
+                    readers=hub.readers or (scene.startswith('fire') and time.monotonic()-hub.fire_requested_at<1.)
                 next_render=time.monotonic()+(1/20 if readers else .5)
     finally:
         stop.set();uploader.join(timeout=5);hub.close()

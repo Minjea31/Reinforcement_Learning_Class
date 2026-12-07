@@ -1,6 +1,7 @@
 """Save per-algorithm scientific figures and source CSVs without invented data."""
 import csv
 from datetime import datetime,timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -43,7 +44,16 @@ def curve(axis,records,key,label):
 
 
 def generate(run,live=False):
-    run=Path(run).resolve();config=json.loads((run/'config.json').read_text())
+    run = Path(run).resolve()
+    reports = run/'reports'
+    reports.mkdir(parents=True, exist_ok=True)
+    with (reports/'.study_report.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _generate(run, live)
+
+
+def _generate(run,live):
+    config=json.loads((run/'config.json').read_text())
     status=json.loads((run/'run_status.json').read_text()) if (run/'run_status.json').exists() else dict(phase='training',steps=0)
     metrics=rows(run/'metrics.csv');episodes=rows(run/'episodes.csv')
     validation=[]
@@ -77,7 +87,18 @@ def generate(run,live=False):
             stage_episodes=[row for row in episodes if row.get('stage')==str(stage)]
             stage_validation=[row for row in validation if row['env_config']['stage']==stage]
         figures=folder/'figures';figures.mkdir(parents=True,exist_ok=True)
+        same_data = stage is not None and (
+            len(stage_metrics), len(stage_episodes), len(stage_validation)
+        ) == (len(metrics), len(episodes), len(validation))
+        # Stage rows are ordered subsets of the overall rows. Reuse the
+        # rendered figures when the subsets contain every source row.
         for name in FIGURES:
+            if same_data:
+                for ext in ('png','svg'):
+                    temporary=figures/(name+'.partial.'+ext)
+                    shutil.copyfile(run/'reports'/'figures'/(name+'.'+ext),temporary)
+                    os.replace(temporary,figures/(name+'.'+ext))
+                continue
             if name=='training_overview':
                 fig,axes=plt.subplots(2,2,figsize=(11,6));plots=[(stage_episodes,'reward','Episode return'),(stage_validation,'success_rate','Validation success'),(stage_metrics,'mean_effort','Physical effort'),(stage_metrics,'fps','Training FPS')]
                 for axis,(data,key,label) in zip(axes.flat,plots):curve(axis,data,key,label)

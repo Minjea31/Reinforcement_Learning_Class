@@ -9,7 +9,7 @@ import socket
 from urllib import request
 
 from web.live_access import read_credentials
-from web.reconnect import NoRedirect, start_tunnel, tunnel_pid
+from web.reconnect import site_json_response, start_tunnel, tunnel_pid
 
 
 def study_identity(root):
@@ -21,8 +21,7 @@ def study_identity(root):
 def request_json(credentials,path,data,method='POST'):
     req=request.Request(credentials['origin']+path,data=None if data is None else json.dumps(data).encode(),method=method,
         headers={'OAI-Sites-Authorization':'Bearer '+credentials['site_token'],'Content-Type':'application/json'})
-    with request.build_opener(NoRedirect()).open(req,timeout=30) as response:
-        return json.load(response)
+    return site_json_response(req, timeout=30)
 
 
 def free_port():

@@ -39,7 +39,7 @@ def build_model(algorithm, env, args):
     classes = dict(ppo=PPO, a2c=A2C, sac=SAC)
     common = dict(policy='MlpPolicy', env=env, seed=args.seed, device=args.device,
                   learning_rate=3e-4, gamma=.999, verbose=0,
-                  policy_kwargs=dict(net_arch=[256, 256], activation_fn=nn.Tanh))
+                  policy_kwargs=dict(net_arch=list(getattr(args, 'hidden_sizes', (256, 256))), activation_fn=nn.Tanh))
     if algorithm in ('ppo', 'a2c'):
         from training.bounded_policy import BoundedActorCriticPolicy
         common.update(policy=BoundedActorCriticPolicy,learning_rate=1e-4,
